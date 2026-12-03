@@ -220,6 +220,14 @@ final class ServedSetTest extends TestCase {
 			'generated catalog'    => array( ApiCatalog::PATH ),
 			'generated sitemap'    => array( 'ai-sitemap.xml' ),
 			'the version marker'   => array( ContentTypes::VERSION_MARKER ),
+			'a page slug'          => array( 'pricing' ),
+			'a nested permalink'   => array( 'blog/a-post' ),
+			'app links'            => array( '.well-known/assetlinks.json' ),
+			'universal links'      => array( '.well-known/apple-app-site-association' ),
+			'openid'               => array( '.well-known/openid-configuration' ),
+			'security.txt'         => array( '.well-known/security.txt' ),
+			'matrix'               => array( '.well-known/matrix/server' ),
+			'root keybase'         => array( 'keybase.txt' ),
 		);
 	}
 
@@ -261,7 +269,8 @@ final class ServedSetTest extends TestCase {
 	public function test_an_alias_alone_may_end_with_a_slash(): void {
 		$served            = self::served();
 		$served['aliases'] = array(
-			'skills/'    => 'AGENTS.md',
+			'.well-known/skills/' => 'AGENTS.md',
+			'.well-known/skills'  => 'AGENTS.md',
 			'skills'     => 'AGENTS.md',
 			'orphan'     => 'missing.json',
 			'llms.txt'   => 'AGENTS.md',
@@ -273,11 +282,17 @@ final class ServedSetTest extends TestCase {
 		$this->assertNotNull( $set );
 		$this->assertSame(
 			array(
-				'skills/' => 'AGENTS.md',
-				'skills'  => 'AGENTS.md',
+				'.well-known/skills/' => 'AGENTS.md',
+				'.well-known/skills'  => 'AGENTS.md',
 			),
 			$set->aliases()
 		);
+	}
+
+	public function test_a_well_known_path_needs_no_dot(): void {
+		$this->assertTrue( ServedSet::is_servable_path( '.well-known/agent-skills', true ) );
+		$this->assertTrue( ServedSet::is_servable_path( 'dir/file.json' ) );
+		$this->assertFalse( ServedSet::is_servable_path( 'dir/file' ) );
 	}
 
 	public function test_a_relation_that_cannot_be_printed_is_dropped(): void {

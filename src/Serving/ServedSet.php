@@ -32,8 +32,10 @@ use stdClass;
  *
  * The origin is untrusted input (``website_url``), and every path it lists
  * becomes a route on a site we do not own, so a path is held to the contract's
- * grammar *and* refused when it collides with WordPress's own routes, this
- * plugin's generated files, or a domain-validation path. A Content-Type is
+ * grammar *and* refused when it collides with WordPress's own routes or could
+ * be one of its permalinks (no dot in its last segment, outside
+ * ``.well-known/``), this plugin's generated files, or a file that vouches for
+ * the domain (ownership proofs, app and identity links). A Content-Type is
  * likewise held to the contract's grammar and limited to the inert text and
  * JSON types the artefacts use: an HTML, XML, SVG or script type served on the
  * customer's origin would run in its security context.
@@ -53,8 +55,10 @@ final class ServedSet {
 
 	/**
 	 * Paths refused whatever the marker says (compared lower-cased): WordPress's
-	 * own root files, this plugin's generated or special routes, and files a
-	 * search engine reads as proof of ownership.
+	 * own root files, this plugin's generated or special routes, and files that
+	 * vouch for the domain itself — ownership proofs, app and identity links,
+	 * security and mail policy. Serving any of them would grant the origin an
+	 * authority over the customer's domain that the presence never needs.
 	 */
 	private const RESERVED_PATHS = array(
 		'robots.txt',
@@ -63,19 +67,46 @@ final class ServedSet {
 		'favicon.ico',
 		'.htaccess',
 		'ads.txt',
+		'app-ads.txt',
+		'security.txt',
+		'keybase.txt',
 		'bingsiteauth.xml',
 		ApiCatalog::PATH,
 		Sitemap::PATH,
 		ContentTypes::VERSION_MARKER,
+		'.well-known/apple-app-site-association',
+		'.well-known/apple-developer-merchantid-domain-association',
+		'.well-known/assetlinks.json',
+		'.well-known/change-password',
+		'.well-known/did.json',
+		'.well-known/did-configuration.json',
+		'.well-known/gpc.json',
+		'.well-known/host-meta',
+		'.well-known/host-meta.json',
+		'.well-known/keybase.txt',
+		'.well-known/microsoft-identity-association.json',
+		'.well-known/mta-sts.txt',
+		'.well-known/nodeinfo',
+		'.well-known/oauth-authorization-server',
+		'.well-known/oauth-protected-resource',
+		'.well-known/openid-configuration',
+		'.well-known/openid-federation',
+		'.well-known/passkey-endpoints',
+		'.well-known/security.txt',
+		'.well-known/webauthn',
+		'.well-known/webfinger',
 	);
 
 	/**
 	 * Path prefixes refused (compared lower-cased): ACME and CA domain
-	 * validation, and this plugin's own namespace (the page-view beacon).
+	 * validation, other domain-bound directories, and this plugin's own
+	 * namespace (the page-view beacon).
 	 */
 	private const RESERVED_PREFIXES = array(
 		'.well-known/acme-challenge/',
 		'.well-known/pki-validation/',
+		'.well-known/matrix/',
+		'.well-known/openpgpkey/',
 		'.well-known/globetrotters/',
 	);
 
@@ -411,6 +442,14 @@ final class ServedSet {
 			}
 		}
 		if ( 0 === strpos( $segments[0], 'wp-' ) ) {
+			return false;
+		}
+		// Router answers before WordPress resolves the request, so a path that
+		// could be a permalink (``pricing``, ``blog/a-post``) would replace one
+		// of the customer's pages. WordPress slugs never carry a dot
+		// (``sanitize_title()`` strips it), so a file needs one in its last
+		// segment, unless it sits under ``.well-known/``, which no page does.
+		if ( false === strpos( (string) end( $segments ), '.' ) && '.well-known' !== $segments[0] ) {
 			return false;
 		}
 

@@ -159,7 +159,11 @@ final class ArtefactSync {
 		$content_hash = $this->content_hash( $files );
 		$kept         = $this->keep_until_gone( $base_url, $listed, $previous );
 		$served       = $listed->with_kept( $kept['types'], $previous );
-		$marker       = $upstream ?? $this->synthesize_version_marker( $content_hash );
+		// The marker is read again now the files are in, as it was before it
+		// also listed them: a publish landing mid-pull must not leave the bundle
+		// stamped with the version that came before its bodies. Its ``served``
+		// is what the next pull follows; this one has followed the first read.
+		$marker = $this->fetch_version_marker( $base_url ) ?? $upstream ?? $this->synthesize_version_marker( $content_hash );
 
 		// A pull is several blocking fetches. If the destination was cleared or
 		// changed meanwhile — a save in another request, which has already
@@ -197,7 +201,12 @@ final class ArtefactSync {
 		// string: when Globetrotters serves no marker the version is synthesized
 		// from a timestamp (see synthesize_version_marker) and would differ on every
 		// run, reporting a spurious "changed" even for byte-identical content.
-		$previous_hash = (string) $this->options->state()['content_hash'];
+		// Kept files are outside ``content_hash`` (which matches the backend's
+		// publish hash), so their bodies are tracked by a hash of their own: a
+		// kept file refreshed or dropped on a 404 is a content change too.
+		$previous_hash      = (string) $this->options->state()['content_hash'];
+		$previous_kept_hash = (string) $this->options->state()['kept_hash'];
+		$kept_hash          = array() === $kept['bodies'] ? '' : $this->content_hash( $kept['bodies'] );
 
 		// A write that did not land must not advance the state: reporting success
 		// for a bundle the cache does not hold would make installed_version and
@@ -232,6 +241,7 @@ final class ArtefactSync {
 			// diverges when a later check finds a newer upstream marker.
 			'latest_version'    => $marker['version'],
 			'content_hash'      => $content_hash,
+			'kept_hash'         => $kept_hash,
 			'last_refresh'      => time(),
 			'last_error'        => '',
 			// '' while the compiled tables are what was pulled and nothing was
@@ -243,7 +253,7 @@ final class ArtefactSync {
 		// so an unchanged republish leaves the previous stamp standing rather
 		// than advancing it — which is what keeps the generated sitemap's
 		// <lastmod> a statement about the content and not about the cron.
-		$changed = $previous_hash !== $content_hash;
+		$changed = $previous_hash !== $content_hash || $previous_kept_hash !== $kept_hash;
 		if ( $changed ) {
 			$state['content_changed_at'] = time();
 		}
@@ -448,8 +458,12 @@ final class ArtefactSync {
 	 * @param string $body Fetched body.
 	 */
 	private static function unpublishable_json( string $type, string $body ): ?string {
-		$is_json_ld = 0 === strpos( $type, 'application/ld+json' );
-		if ( ! $is_json_ld && 0 !== strpos( $type, 'application/json' ) ) {
+		// Compared on the media type alone, case-insensitively: the served set
+		// can name any ``application/*+json`` type, in any case, and each one
+		// must parse like ``application/json`` does.
+		$essence    = strtolower( trim( explode( ';', $type, 2 )[0] ) );
+		$is_json_ld = 'application/ld+json' === $essence;
+		if ( 'application/json' !== $essence && '+json' !== substr( $essence, -5 ) ) {
 			return null;
 		}
 

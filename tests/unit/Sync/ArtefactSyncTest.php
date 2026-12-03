@@ -845,9 +845,9 @@ final class ArtefactSyncTest extends TestCase {
 		$this->assertTrue( $result->is_success(), implode( '; ', $result->errors() ) );
 		$base = 'https://acme.globetrotters.ai/';
 		$this->assertSame(
-			array( $base . ContentTypes::VERSION_MARKER, $base . 'llms.txt', $base . 'ai.json', $base . '.well-known/new.json', $base . 'AGENTS.md' ),
+			array( $base . ContentTypes::VERSION_MARKER, $base . 'llms.txt', $base . 'ai.json', $base . '.well-known/new.json', $base . 'AGENTS.md', $base . ContentTypes::VERSION_MARKER ),
 			$fetcher->requested,
-			'only the listed files, in served order, after the marker'
+			'only the listed files, in served order, between two reads of the marker'
 		);
 		$this->assertSame(
 			array( 'llms.txt', 'ai.json', '.well-known/new.json', 'AGENTS.md', ContentTypes::VERSION_MARKER ),
@@ -989,6 +989,85 @@ final class ArtefactSyncTest extends TestCase {
 		$this->assertNull( $this->cache->get( 'schema.json' ) );
 		$this->assertSame( '{"mcp":true}', $this->cache->get( '.well-known/mcp.json' ) );
 		$this->assertNotContains( 'https://acme.globetrotters.ai/agent.json', $fetcher->requested, 'a dropped file is not fetched again' );
+	}
+
+	/**
+	 * Every JSON type the served set may name is held to the JSON check,
+	 * whatever its case: an HTML page answered 200 fails the pull.
+	 *
+	 * @dataProvider json_type_provider
+	 */
+	public function test_a_listed_json_type_must_parse( string $type ): void {
+		$served                                  = ServedSetTest::served();
+		$served['files']['.well-known/new.json'] = $type;
+		$fetcher                                 = $this->all_good_fetcher();
+		$fetcher->on( '/.well-known/new.json', FetchResult::http( 200, '<html>maintenance</html>' ) );
+		$fetcher->on( '/' . ContentTypes::VERSION_MARKER, $this->served_marker( $served ) );
+
+		$result = ( new ArtefactSync( $fetcher, $this->cache, $this->options ) )->run();
+
+		$this->assertFalse( $result->is_success() );
+		$this->assertStringContainsString( 'Rejected /.well-known/new.json', implode( ';', $result->errors() ) );
+	}
+
+	/**
+	 * @return array<string, array{0:string}>
+	 */
+	public static function json_type_provider(): array {
+		return array(
+			'+json'      => array( 'application/problem+json' ),
+			'upper case' => array( 'Application/JSON; charset=utf-8' ),
+			'ld upper'   => array( 'APPLICATION/LD+JSON' ),
+		);
+	}
+
+	/**
+	 * A kept file refreshed or dropped is a content change, though it stays
+	 * outside ``content_hash``.
+	 */
+	public function test_a_kept_file_changing_is_a_change(): void {
+		$this->assertTrue( ( new ArtefactSync( $this->all_good_fetcher(), $this->cache, $this->options ) )->run()->is_success() );
+		$fetcher = $this->all_good_fetcher();
+		$fetcher->on( '/.well-known/new.json', FetchResult::http( 200, '{}' ) );
+		$fetcher->on( '/' . ContentTypes::VERSION_MARKER, $this->served_marker( ServedSetTest::served() ) );
+		$this->assertTrue( ( new ArtefactSync( $fetcher, $this->cache, $this->options ) )->run()->is_success() );
+		$hash = $this->options->state()['content_hash'];
+
+		$unchanged = ( new ArtefactSync( $fetcher, $this->cache, $this->options ) )->run();
+		$this->assertTrue( $unchanged->is_success() );
+		$this->assertFalse( $unchanged->has_changed(), 'same bodies, same kept files' );
+
+		$fetcher->on( '/schema.json', FetchResult::http( 200, '{"@type":"City"}' ) );
+		$this->assertTrue( ( new ArtefactSync( $fetcher, $this->cache, $this->options ) )->run()->has_changed(), 'a kept file refreshed' );
+
+		$fetcher->on( '/schema.json', FetchResult::http( 404, '' ) );
+		$this->assertTrue( ( new ArtefactSync( $fetcher, $this->cache, $this->options ) )->run()->has_changed(), 'a kept file dropped' );
+		$this->assertSame( $hash, $this->options->state()['content_hash'], 'the publish hash ignores kept files' );
+	}
+
+	/**
+	 * A publish landing mid-pull: the bundle carries the marker read after the
+	 * files, not the one read before them.
+	 */
+	public function test_the_marker_read_after_the_files_stamps_the_version(): void {
+		$fetcher = new class() implements Fetcher {
+			public FakeFetcher $inner;
+			private int $marker_reads = 0;
+
+			public function fetch( string $url ): FetchResult {
+				if ( substr( $url, -strlen( ContentTypes::VERSION_MARKER ) ) === ContentTypes::VERSION_MARKER ) {
+					++$this->marker_reads;
+					return FetchResult::http( 200, '{"version":"v' . $this->marker_reads . '"}' );
+				}
+				return $this->inner->fetch( $url );
+			}
+		};
+		$fetcher->inner = $this->all_good_fetcher();
+
+		$result = ( new ArtefactSync( $fetcher, $this->cache, $this->options ) )->run();
+
+		$this->assertSame( 'v2', $result->version() );
+		$this->assertSame( 'v2', $this->options->state()['installed_version'] );
 	}
 
 	/**

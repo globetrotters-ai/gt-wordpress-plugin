@@ -562,8 +562,8 @@ final class RobotsFilterTest extends TestCase {
 	 *
 	 * Read from the conformance vectors (``tests/fixtures/apex-conformance-vectors.json``,
 	 * case ``robotsMerge.no_robots_txt_ai_train``), which the Globetrotters
-	 * backend generates; refresh the file by copying it from gt-backend's
-	 * ``docs/contracts/``, never by editing it. That case's expected value is
+	 * backend generates; refresh the file with a fresh copy of the backend's,
+	 * never by editing it. That case's expected value is
 	 * the marker line, then exactly these groups (the block ends with the
 	 * blank line a ``Sitemap:`` would follow).
 	 */

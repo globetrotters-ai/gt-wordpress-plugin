@@ -4,7 +4,7 @@ Tags: ai, llms, schema, json-ld, discovery
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.13.0
+Stable tag: 0.14.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -232,6 +232,23 @@ refused. Auto-updates can be turned on for it in the Plugins screen, same as
 usual.
 
 == Changelog ==
+
+= 0.14.0 =
+* New: the lists and limits the plugin uses to tell bots from people (the
+  crawler patterns, the static file types it skips, batch and buffer sizes,
+  the flush interval) now come with the daily list it already downloads, so
+  Globetrotters can adjust them without a plugin update. Until that list has
+  downloaded, or if it is more than 14 days old, the plugin uses the same
+  values as before. `.wasm` files are no longer counted as pages.
+* New: the plugin follows the list of AI discovery files your Globetrotters
+  presence publishes, so a new file is served at your domain without a
+  plugin update. A file is never served over one of your WordPress pages or
+  over a file that proves ownership of your domain.
+* Fixed: an update published while the plugin was downloading it no longer
+  leaves files from two different versions; the next hourly check downloads
+  it again.
+* Fixed: a request for the bare `/.well-known` address, or for a page
+  address longer than 512 characters, is no longer reported as a page fetch.
 
 = 0.13.0 =
 * New: AI agents that sign their requests (Web Bot Auth, server-log producer

@@ -159,11 +159,16 @@ final class ArtefactSync {
 		$content_hash = $this->content_hash( $files );
 		$kept         = $this->keep_until_gone( $base_url, $listed, $previous );
 		$served       = $listed->with_kept( $kept['types'], $previous );
-		// The marker is read again now the files are in, as it was before it
-		// also listed them: a publish landing mid-pull must not leave the bundle
-		// stamped with the version that came before its bodies. Its ``served``
-		// is what the next pull follows; this one has followed the first read.
-		$marker = $this->fetch_version_marker( $base_url ) ?? $upstream ?? $this->synthesize_version_marker( $content_hash );
+		// The marker is read again now the files are in. If the publish moved
+		// meanwhile, the bodies may belong to either one and the set followed
+		// is the older one: storing that would pair a marker with files and
+		// routes it does not describe. Treated as a failed pull, so the last
+		// good bundle keeps serving and the next hourly poll pulls again.
+		$latest = $this->fetch_version_marker( $base_url );
+		if ( null !== $latest && ( null === $upstream || $latest['body'] !== $upstream['body'] ) ) {
+			return $this->fail( array( __( 'The presence was republished during this refresh; keeping the last good bundle until the next one.', 'globetrotters-ai-presence' ) ) );
+		}
+		$marker = $upstream ?? $this->synthesize_version_marker( $content_hash );
 
 		// A pull is several blocking fetches. If the destination was cleared or
 		// changed meanwhile — a save in another request, which has already

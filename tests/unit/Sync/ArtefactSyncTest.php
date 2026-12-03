@@ -1046,18 +1046,21 @@ final class ArtefactSyncTest extends TestCase {
 	}
 
 	/**
-	 * A publish landing mid-pull: the bundle carries the marker read after the
-	 * files, not the one read before them.
+	 * A publish landing mid-pull: the marker read after the files differs from
+	 * the one the pull followed, so nothing is stored and the last good bundle
+	 * keeps serving. The next pull, with a stable marker, lands.
 	 */
-	public function test_the_marker_read_after_the_files_stamps_the_version(): void {
+	public function test_a_republish_during_the_pull_fails_it(): void {
+		$this->cache->store( array( 'llms.txt' => 'old' ), 'old-version' );
 		$fetcher = new class() implements Fetcher {
 			public FakeFetcher $inner;
+			public bool $moving = true;
 			private int $marker_reads = 0;
 
 			public function fetch( string $url ): FetchResult {
 				if ( substr( $url, -strlen( ContentTypes::VERSION_MARKER ) ) === ContentTypes::VERSION_MARKER ) {
 					++$this->marker_reads;
-					return FetchResult::http( 200, '{"version":"v' . $this->marker_reads . '"}' );
+					return FetchResult::http( 200, '{"version":"v' . ( $this->moving ? $this->marker_reads : 0 ) . '"}' );
 				}
 				return $this->inner->fetch( $url );
 			}
@@ -1066,8 +1069,35 @@ final class ArtefactSyncTest extends TestCase {
 
 		$result = ( new ArtefactSync( $fetcher, $this->cache, $this->options ) )->run();
 
-		$this->assertSame( 'v2', $result->version() );
-		$this->assertSame( 'v2', $this->options->state()['installed_version'] );
+		$this->assertFalse( $result->is_success() );
+		$this->assertSame( 'old', $this->cache->get( 'llms.txt' ) );
+		$this->assertSame( 'old-version', $this->cache->version() );
+		$this->assertStringContainsString( 'republished', $this->options->state()['last_error'] );
+
+		$fetcher->moving = false;
+		$this->assertTrue( ( new ArtefactSync( $fetcher, $this->cache, $this->options ) )->run()->is_success() );
+		$this->assertSame( 'v0', $this->options->state()['installed_version'] );
+	}
+
+	/**
+	 * A marker that appears mid-pull is a republish too.
+	 */
+	public function test_a_marker_appearing_during_the_pull_fails_it(): void {
+		$fetcher = new class() implements Fetcher {
+			public FakeFetcher $inner;
+			private int $marker_reads = 0;
+
+			public function fetch( string $url ): FetchResult {
+				if ( substr( $url, -strlen( ContentTypes::VERSION_MARKER ) ) === ContentTypes::VERSION_MARKER ) {
+					return 1 === ++$this->marker_reads ? FetchResult::http( 404, '' ) : FetchResult::http( 200, '{"version":"v1"}' );
+				}
+				return $this->inner->fetch( $url );
+			}
+		};
+		$fetcher->inner = $this->all_good_fetcher();
+
+		$this->assertFalse( ( new ArtefactSync( $fetcher, $this->cache, $this->options ) )->run()->is_success() );
+		$this->assertSame( array(), $this->cache->files() );
 	}
 
 	/**

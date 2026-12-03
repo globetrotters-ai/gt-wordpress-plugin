@@ -234,7 +234,7 @@ final class ProducerInputs {
 
 	/**
 	 * The inputs a stored record gives: the compiled floor when it is missing,
-	 * unreadable, or fetched {@see ProducerInputsStore::STALE_AFTER_SECONDS} ago
+	 * unreadable, without a non-empty string ``version``, or fetched {@see ProducerInputsStore::STALE_AFTER_SECONDS} ago
 	 * or more. Its members are validated again: ``wp option update`` bypasses
 	 * the sync.
 	 *
@@ -242,7 +242,12 @@ final class ProducerInputs {
 	 * @param int   $now    Unix time.
 	 */
 	public static function from_stored( $stored, int $now ): self {
-		$fetched_at = is_array( $stored ) ? ( $stored['fetched_at'] ?? null ) : null;
+		// A record without its version is not one the sync wrote (a hand edit,
+		// a damaged row): none of its members are used.
+		if ( ! is_array( $stored ) || ! isset( $stored['version'] ) || ! is_string( $stored['version'] ) || '' === $stored['version'] ) {
+			return self::compiled();
+		}
+		$fetched_at = $stored['fetched_at'] ?? null;
 		if ( is_string( $fetched_at ) && ctype_digit( $fetched_at ) ) {
 			$fetched_at = (int) $fetched_at;
 		}

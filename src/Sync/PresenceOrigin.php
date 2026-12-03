@@ -67,6 +67,26 @@ final class PresenceOrigin {
 	);
 
 	/**
+	 * The ``presenceOrigin`` a version marker carries, or '' when it carries
+	 * none usable.
+	 *
+	 * Since the origin marker contract added it, the backend states the origin
+	 * outright; {@see resolve()} stays the rule for a marker without it, and the
+	 * two agree by construction. Held to the contract's shape,
+	 * ``scheme://host[:port]`` in lower case, http or https only: anything else
+	 * reads as absent, so the ``ai.json`` derivation applies.
+	 *
+	 * @param mixed $value Decoded ``presenceOrigin`` member.
+	 */
+	public static function from_marker( $value ): string {
+		$label = '[a-z0-9](?:[a-z0-9-]*[a-z0-9])?';
+		return is_string( $value )
+			&& 1 === preg_match( '#^https?://' . $label . '(?:\.' . $label . ')*(?::[0-9]{1,5})?$#D', $value )
+			? $value
+			: '';
+	}
+
+	/**
 	 * Read the canonical origin out of an ``ai.json``.
 	 *
 	 * Returns an empty string whenever the answer is not unambiguous — a body

@@ -10,6 +10,7 @@ namespace Globetrotters\AiPresence\Tests\Unit\Serving;
 use Brain\Monkey\Functions;
 use Globetrotters\AiPresence\Cache\ArtefactCache;
 use Globetrotters\AiPresence\Serving\LinkHeader;
+use Globetrotters\AiPresence\Serving\ServedSet;
 use Globetrotters\AiPresence\Tests\Support\WpOptions;
 use Globetrotters\AiPresence\Tests\TestCase;
 
@@ -252,6 +253,27 @@ final class LinkHeaderTest extends TestCase {
 		$header->register();
 
 		$this->assertSame( LinkHeader::PRIORITY, has_action( 'template_redirect', array( $header, 'maybe_send' ) ) );
+	}
+
+	/**
+	 * The marker's ``linkRels`` replace the compiled ones, still emitted only
+	 * while their target is cached.
+	 */
+	public function test_the_relations_follow_the_served_set(): void {
+		ServedSet::activate( ServedSet::from_marker( ServedSetTest::marker( ServedSetTest::served() ) ) );
+		$this->store[ ArtefactCache::OPTION ] = array(
+			'files'   => array(
+				'llms.txt'                    => '# Acme',
+				'.well-known/new.json'        => '{}',
+				'.well-known/mcp.json'        => '{"m":1}',
+			),
+			'version' => 'v1',
+		);
+
+		$this->assertSame(
+			'</.well-known/api-catalog>; rel="api-catalog", </llms.txt>; rel="service-doc", </.well-known/new.json>; rel="new"',
+			$this->spy( array() )->value()
+		);
 	}
 
 	/**

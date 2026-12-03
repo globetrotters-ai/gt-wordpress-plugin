@@ -10,14 +10,16 @@ declare(strict_types=1);
 namespace Globetrotters\AiPresence\Serving;
 
 /**
- * The canonical apex-path → Content-Type map.
+ * The apex-path → Content-Type map, and its compiled floor.
  *
- * Mirrors the backend source of truth (the backend's content types and the
+ * The lookups below read {@see ServedSet::current()}: the served set the
+ * origin version marker carries, else the compiled tables here, plus the
+ * version marker. The compiled tables mirror the backend source of truth (the backend's content types and the
  * Globetrotters edge proxy's served-file lists), restricted to the backend's
  * apex discovery set plus
- * the version marker. Every path but the marker is a required artefact of a
- * refresh (see ``ArtefactSync::required_paths()``); the marker is fetched on
- * its own and synthesized when missing (``resolve_version_marker()``). Heavy
+ * the version marker. Every listed path but the marker is a required artefact
+ * of a refresh (see ``ArtefactSync::pull()``); the marker is fetched on
+ * its own and synthesized when missing (``ArtefactSync::synthesize_version_marker()``). Heavy
  * files (``llms-full.txt``, ``content.md``) are linked back to Globetrotters
  * and are intentionally absent.
  *
@@ -25,7 +27,7 @@ namespace Globetrotters\AiPresence\Serving;
  */
 final class ContentTypes {
 
-	private const MAP = array(
+	public const MAP = array(
 		'llms.txt'                                    => 'text/plain; charset=utf-8',
 		'ai.json'                                     => 'application/json; charset=utf-8',
 		'schema.json'                                 => 'application/ld+json; charset=utf-8',
@@ -56,7 +58,7 @@ final class ContentTypes {
 	 * ingest maps each alias to its canonical file's asset format. Mirrors the
 	 * Globetrotters Symfony bundle.
 	 */
-	private const ALIASES = array(
+	public const ALIASES = array(
 		'agents.md'                 => 'AGENTS.md',
 		'.well-known/agent-skills'  => '.well-known/agent-skills/index.json',
 		'.well-known/agent-skills/' => '.well-known/agent-skills/index.json',
@@ -82,7 +84,9 @@ final class ContentTypes {
 	 * @return string[]
 	 */
 	public static function paths(): array {
-		return array_keys( self::MAP );
+		$paths   = array_keys( ServedSet::current()->files() );
+		$paths[] = self::VERSION_MARKER;
+		return $paths;
 	}
 
 	/**
@@ -91,7 +95,10 @@ final class ContentTypes {
 	 * @param string $path Apex-relative path (no leading slash).
 	 */
 	public static function for_path( string $path ): ?string {
-		return self::MAP[ $path ] ?? null;
+		if ( self::VERSION_MARKER === $path ) {
+			return self::MAP[ self::VERSION_MARKER ];
+		}
+		return ServedSet::current()->files()[ $path ] ?? null;
 	}
 
 	/**
@@ -104,7 +111,7 @@ final class ContentTypes {
 		if ( self::has( $path ) ) {
 			return $path;
 		}
-		return self::ALIASES[ $path ] ?? null;
+		return ServedSet::current()->aliases()[ $path ] ?? null;
 	}
 
 	/**
@@ -113,6 +120,6 @@ final class ContentTypes {
 	 * @param string $path Apex-relative path (no leading slash).
 	 */
 	public static function has( string $path ): bool {
-		return isset( self::MAP[ $path ] );
+		return self::VERSION_MARKER === $path || isset( ServedSet::current()->files()[ $path ] );
 	}
 }

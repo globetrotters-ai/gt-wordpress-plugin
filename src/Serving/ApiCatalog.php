@@ -49,7 +49,9 @@ final class ApiCatalog {
 
 	/**
 	 * Apex path → [relation, target media type], in served order. Mirrors the
-	 * Globetrotters edge proxy's catalog and the Symfony bundle.
+	 * Globetrotters edge proxy's catalog and the Symfony bundle. The compiled
+	 * floor: the document follows {@see ServedSet::catalog_rels()}, which is the
+	 * marker's ``catalogRels`` when it carries them.
 	 *
 	 * The catalog is answered exactly when one of these is cached.
 	 * {@see LinkHeader} and {@see Sitemap} apply that rule to the cache reads
@@ -74,7 +76,7 @@ final class ApiCatalog {
 	public static function render( string $origin, ArtefactCache $cache ): string {
 		$origin = rtrim( $origin, '/' );
 		$entry  = array();
-		foreach ( self::RELS as $path => list( $rel, $type ) ) {
+		foreach ( ServedSet::current()->catalog_rels() as list( $path, $rel, $type ) ) {
 			if ( null !== $cache->get( $path ) ) {
 				$entry[ $rel ][] = array(
 					'href' => $origin . '/' . $path,
@@ -124,6 +126,11 @@ final class ApiCatalog {
 	 * @param string[] $paths Apex-relative paths currently in the cache.
 	 */
 	public static function is_served_with( array $paths ): bool {
-		return array() !== array_intersect( array_keys( self::RELS ), $paths );
+		foreach ( ServedSet::current()->catalog_rels() as list( $path ) ) {
+			if ( in_array( $path, $paths, true ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 }

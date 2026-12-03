@@ -41,7 +41,9 @@ class LinkHeader {
 	/**
 	 * Apex path → relation, in served order: registered relations first (what
 	 * validators read), ours after. Mirrors the backend's apex homepage link
-	 * relations and the Globetrotters Symfony bundle.
+	 * relations and the Globetrotters Symfony bundle. The compiled floor: the
+	 * header follows {@see ServedSet::link_rels()}, which is the marker's
+	 * ``linkRels`` when it carries them.
 	 *
 	 * @var array<string, string>
 	 */
@@ -107,10 +109,19 @@ class LinkHeader {
 	 * it.
 	 */
 	public function value(): string {
+		$set = ServedSet::current();
+
 		// Each target is read from the cache once: the catalog is served exactly
-		// when one of its targets is, and every one of them is also named here.
+		// when one of its targets is, and those are read here too.
+		$targets = array();
+		foreach ( $set->link_rels() as list( $path ) ) {
+			$targets[ $path ] = true;
+		}
+		foreach ( $set->catalog_rels() as list( $path ) ) {
+			$targets[ $path ] = true;
+		}
 		$served = array();
-		foreach ( array_keys( self::RELS + ApiCatalog::RELS ) as $path ) {
+		foreach ( array_keys( $targets ) as $path ) {
 			if ( ApiCatalog::PATH !== $path && null !== $this->cache->get( $path ) ) {
 				$served[ $path ] = true;
 			}
@@ -120,7 +131,7 @@ class LinkHeader {
 		}
 
 		$parts = array();
-		foreach ( self::RELS as $path => $rel ) {
+		foreach ( $set->link_rels() as list( $path, $rel ) ) {
 			if ( isset( $served[ $path ] ) ) {
 				$parts[] = sprintf( '</%s>; rel="%s"', $path, $rel );
 			}

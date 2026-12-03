@@ -100,6 +100,13 @@ final class Options {
 		// content does not have.
 		'content_changed_at' => 0,
 		'last_error'         => '',
+		// The served set the last pull used, as JSON in the origin marker's
+		// ``served`` shape, or '' for the compiled tables. See
+		// {@see \Globetrotters\AiPresence\Serving\ServedSet}.
+		'served'             => '',
+		// Hash over the files kept beyond ``served`` until a 404, or ''. Change
+		// detection only; ``content_hash`` stays the backend's publish hash.
+		'kept_hash'          => '',
 	);
 
 	/**

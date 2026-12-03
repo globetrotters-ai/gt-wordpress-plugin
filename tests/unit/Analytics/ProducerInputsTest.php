@@ -7,9 +7,13 @@ declare(strict_types=1);
 
 namespace Globetrotters\AiPresence\Tests\Unit\Analytics;
 
+use Globetrotters\AiPresence\Analytics\Event;
+use Globetrotters\AiPresence\Analytics\FlushScheduler;
+use Globetrotters\AiPresence\Analytics\IngestClient;
 use Globetrotters\AiPresence\Analytics\PageViewCounter;
 use Globetrotters\AiPresence\Analytics\ProducerInputs;
 use Globetrotters\AiPresence\Analytics\ProducerInputsStore;
+use Globetrotters\AiPresence\Analytics\RequestSignature;
 use Globetrotters\AiPresence\Analytics\SiteCapture;
 use Globetrotters\AiPresence\Tests\Support\ConformanceVectors;
 use Globetrotters\AiPresence\Tests\Support\WpOptions;
@@ -159,9 +163,14 @@ final class ProducerInputsTest extends TestCase {
 	}
 
 	public function test_prefixes_must_start_with_a_slash_and_match_whole_segments(): void {
-		$inputs = $this->synced( array( 'skippedPrefixes' => array( 'private', '/private', '/members/' ) ) );
+		$inputs = $this->synced( array( 'skippedPrefixes' => array( 'private', '/private', '/members/', '//' ) ) );
 
-		$this->assertSame( array( '/private', '/members/' ), $inputs->skipped_prefixes() );
+		// A trailing slash is folded, as the paths it is matched against are.
+		$this->assertSame( array( '/private', '/members', '/' ), $inputs->skipped_prefixes() );
+		$this->assertTrue( $inputs->is_skipped_path( '/members' ) );
+		$this->assertTrue( $inputs->is_skipped_path( '/members/area' ) );
+		$this->assertTrue( $inputs->is_skipped_path( '/' ), 'The root prefix is the homepage alone.' );
+		$this->assertFalse( $inputs->is_skipped_path( '/visiter' ) );
 		$this->assertTrue( $inputs->is_skipped_path( '/private' ) );
 		$this->assertTrue( $inputs->is_skipped_path( '/private/area' ) );
 		$this->assertFalse( $inputs->is_skipped_path( '/private-tours' ) );
@@ -231,6 +240,33 @@ final class ProducerInputsTest extends TestCase {
 		$this->assertSame( ProducerInputs::compiled(), $stale );
 		$this->assertSame( ProducerInputs::compiled(), ProducerInputs::from_stored( $record, $now ), 'No fetch time.' );
 		$this->assertSame( ProducerInputs::compiled(), ProducerInputs::from_stored( 'garbage', $now ) );
+	}
+
+	public function test_a_fetch_time_in_the_future_is_unusable(): void {
+		$record = array(
+			'version' => 'v1',
+			'capture' => array(),
+			'limits'  => array( 'bufferEvents' => 10 ),
+		);
+		$now    = time();
+
+		$skewed = ProducerInputs::from_stored( $record + array( 'fetched_at' => $now + ProducerInputs::CLOCK_SKEW_SECONDS ), $now );
+		$future = ProducerInputs::from_stored( $record + array( 'fetched_at' => $now + ProducerInputs::CLOCK_SKEW_SECONDS + 1 ), $now );
+
+		$this->assertSame( 10, $skewed->limit( 'bufferEvents' ) );
+		$this->assertSame( ProducerInputs::compiled(), $future );
+	}
+
+	public function test_each_capture_part_is_validated_on_its_own(): void {
+		$inputs = $this->synced(
+			array(
+				'siteBotPattern'  => 'newagent',
+				'assetExtensions' => 'not a list',
+			)
+		);
+
+		$this->assertTrue( $inputs->matches_site_bot( 'NewAgent' ) );
+		$this->assertSame( ProducerInputs::ASSET_EXTENSIONS, $inputs->asset_extensions() );
 	}
 
 	public function test_the_stored_record_is_read_once_and_lazily(): void {
@@ -324,6 +360,68 @@ final class ProducerInputsTest extends TestCase {
 		$this->assertNull( PageViewCounter::bucket( 'Mozilla/5.0 NewCrawler/1.0' ) );
 		$this->assertSame( PageViewCounter::BUCKET_AI_BROWSER, PageViewCounter::bucket( 'Mozilla/5.0 NewBrowser/1.0' ) );
 		$this->assertSame( PageViewCounter::BUCKET_BROWSER, PageViewCounter::bucket( 'Mozilla/5.0 Comet/1.0' ) );
+	}
+
+	public function test_the_field_clip_tightens_but_never_widens_past_the_columns(): void {
+		$this->sync_limits( array( 'fieldChars' => 100 ) );
+		$this->assertSame( 100, strlen( $this->event_with_ua( str_repeat( 'u', 2000 ) )->ua() ) );
+
+		$this->sync_limits( array( 'fieldChars' => 4096 ) );
+		$this->assertSame( Event::MAX_FIELD_CHARS, strlen( $this->event_with_ua( str_repeat( 'u', 2000 ) )->ua() ) );
+	}
+
+	public function test_the_signature_clip_is_the_synced_limit(): void {
+		$this->sync_limits( array( 'signatureChars' => 10 ) );
+
+		$signature = RequestSignature::from_server(
+			array(
+				'HTTP_HOST'            => 'acme.example',
+				'HTTP_SIGNATURE_AGENT' => str_repeat( 'a', 50 ),
+				'HTTP_SIGNATURE_INPUT' => 'i',
+				'HTTP_SIGNATURE'       => 'v',
+			)
+		);
+
+		$this->assertSame( 10, strlen( (string) ( $signature['agent'] ?? '' ) ) );
+	}
+
+	public function test_the_wire_cap_is_the_synced_limit(): void {
+		$this->sync_limits(
+			array(
+				'bodyBytes'           => 9000,
+				'compressedBodyBytes' => 3000,
+			)
+		);
+
+		$this->assertSame( function_exists( 'gzencode' ) ? 3000 : 9000, ( new IngestClient() )->wire_cap() );
+	}
+
+	public function test_the_flush_interval_is_synced_but_never_under_five_minutes(): void {
+		$this->assertSame( 900, FlushScheduler::interval() );
+
+		$this->sync_limits( array( 'flushIntervalSeconds' => 1800 ) );
+		$this->assertSame( 1800, FlushScheduler::interval() );
+
+		$this->sync_limits( array( 'flushIntervalSeconds' => 1 ) );
+		$this->assertSame( FlushScheduler::MIN_INTERVAL_SECONDS, FlushScheduler::interval() );
+	}
+
+	/**
+	 * Run on these limits, freshly synced.
+	 *
+	 * @param array<string, mixed> $limits Raw ``limits``.
+	 */
+	private function sync_limits( array $limits ): void {
+		ProducerInputs::activate( $this->synced( array(), $limits ) );
+	}
+
+	/**
+	 * An artefact event carrying this User-Agent.
+	 *
+	 * @param string $ua User-Agent.
+	 */
+	private function event_with_ua( string $ua ): Event {
+		return new Event( 'uuid', '2026-08-10T09:14:22Z', '/llms.txt', $ua, '160.79.104.10', '', 200, 4211 );
 	}
 
 	/**

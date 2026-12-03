@@ -104,6 +104,12 @@ final class ProducerInputs {
 	public const MAX_LIST_ENTRIES = 128;
 
 	/**
+	 * How far in the future a stored fetch time may be before the record is
+	 * read as unusable.
+	 */
+	public const CLOCK_SKEW_SECONDS = 5 * MINUTE_IN_SECONDS;
+
+	/**
 	 * The pattern members, by the document's key.
 	 */
 	private const PATTERNS = array(
@@ -134,25 +140,34 @@ final class ProducerInputs {
 	private static ?self $floor = null;
 
 	/**
-	 * Patterns ready for ``preg_match``, by the document's key.
+	 * The stored ``capture`` member, not yet validated: each part is validated
+	 * on its first use, so a human page load, which needs only the site bot
+	 * pattern, pays for that one alone.
+	 *
+	 * @var array<string, mixed>
+	 */
+	private array $capture;
+
+	/**
+	 * Patterns ready for ``preg_match``, by the document's key, as resolved.
 	 *
 	 * @var array<string, string>
 	 */
-	private array $patterns;
+	private array $patterns = array();
 
 	/**
-	 * Asset extensions, as a set.
+	 * Asset extensions, as a set, once resolved.
 	 *
-	 * @var array<string, true>
+	 * @var array<string, true>|null
 	 */
-	private array $extensions;
+	private ?array $extensions = null;
 
 	/**
-	 * Skipped path prefixes.
+	 * Skipped path prefixes, once resolved.
 	 *
-	 * @var string[]
+	 * @var string[]|null
 	 */
-	private array $prefixes;
+	private ?array $prefixes = null;
 
 	/**
 	 * Limits, by the document's key.
@@ -162,20 +177,15 @@ final class ProducerInputs {
 	private array $limits;
 
 	/**
-	 * Build from validated members: {@see parse_capture()} and
-	 * {@see parse_limits()} output, each laid over the compiled values.
+	 * Build from a stored ``capture`` member (validated part by part on first
+	 * use) and validated ``limits``, each laid over the compiled values.
 	 *
-	 * @param array<string, mixed> $capture Validated ``capture``.
+	 * @param array<string, mixed> $capture Stored ``capture``, raw.
 	 * @param array<string, int>   $limits  Validated ``limits``.
 	 */
 	private function __construct( array $capture, array $limits ) {
-		$this->patterns = array();
-		foreach ( self::PATTERNS as $key => $compiled ) {
-			$this->patterns[ $key ] = '/' . ( $capture[ $key ] ?? $compiled ) . '/i';
-		}
-		$this->extensions = array_fill_keys( $capture['assetExtensions'] ?? self::ASSET_EXTENSIONS, true );
-		$this->prefixes   = $capture['skippedPrefixes'] ?? self::SKIPPED_PREFIXES;
-		$this->limits     = array_merge( self::LIMITS, $limits );
+		$this->capture = $capture;
+		$this->limits  = array_merge( self::LIMITS, $limits );
 	}
 
 	/**
@@ -239,11 +249,15 @@ final class ProducerInputs {
 		if (
 			! is_int( $fetched_at )
 			|| $fetched_at <= 0
+			// A fetch time in the future (clock skew between the process that
+			// synced and this one, or a hand edit) would otherwise never age.
+			|| $fetched_at > $now + self::CLOCK_SKEW_SECONDS
 			|| $now - $fetched_at >= ProducerInputsStore::STALE_AFTER_SECONDS
 		) {
 			return self::compiled();
 		}
-		return new self( self::parse_capture( $stored['capture'] ?? null ), self::parse_limits( $stored['limits'] ?? null ) );
+		$capture = $stored['capture'] ?? null;
+		return new self( is_array( $capture ) ? $capture : array(), self::parse_limits( $stored['limits'] ?? null ) );
 	}
 
 	/**
@@ -253,9 +267,11 @@ final class ProducerInputs {
 	 * - A pattern must be a string that fully matches {@see PATTERN_GRAMMAR}
 	 *   and compiles.
 	 * - ``assetExtensions`` entries must match {@see EXTENSION_GRAMMAR};
-	 *   ``skippedPrefixes`` entries must be strings starting with ``/``. A bad
-	 *   entry is skipped, the first {@see MAX_LIST_ENTRIES} good ones are kept,
-	 *   and a list with none left (or not a list) keeps the compiled one.
+	 *   ``skippedPrefixes`` entries must be strings starting with ``/``, and lose
+	 *   any trailing slash (paths are matched with theirs folded, so
+	 *   ``/members/`` could never match; ``/`` stays ``/``). A bad entry is
+	 *   skipped, the first {@see MAX_LIST_ENTRIES} good ones are kept, and a
+	 *   list with none left (or not a list) keeps the compiled one.
 	 *
 	 * @param mixed $value Decoded ``capture``.
 	 * @return array<string, mixed>
@@ -270,17 +286,11 @@ final class ProducerInputs {
 				$capture[ $key ] = $value[ $key ];
 			}
 		}
-		$extensions = self::parse_list(
-			$value['assetExtensions'] ?? null,
-			static fn( string $entry ): bool => 1 === preg_match( self::EXTENSION_GRAMMAR, $entry )
-		);
+		$extensions = self::parse_extensions( $value['assetExtensions'] ?? null );
 		if ( array() !== $extensions ) {
 			$capture['assetExtensions'] = $extensions;
 		}
-		$prefixes = self::parse_list(
-			$value['skippedPrefixes'] ?? null,
-			static fn( string $entry ): bool => '' !== $entry && '/' === $entry[0]
-		);
+		$prefixes = self::parse_prefixes( $value['skippedPrefixes'] ?? null );
 		if ( array() !== $prefixes ) {
 			$capture['skippedPrefixes'] = $prefixes;
 		}
@@ -326,7 +336,7 @@ final class ProducerInputs {
 	 * @param string $ua User-Agent.
 	 */
 	public function matches_site_bot( string $ua ): bool {
-		return 1 === preg_match( $this->patterns['siteBotPattern'], $ua );
+		return 1 === preg_match( $this->pattern( 'siteBotPattern' ), $ua );
 	}
 
 	/**
@@ -335,7 +345,7 @@ final class ProducerInputs {
 	 * @param string $ua User-Agent.
 	 */
 	public function matches_page_view_bot( string $ua ): bool {
-		return 1 === preg_match( $this->patterns['pageViewBotPattern'], $ua );
+		return 1 === preg_match( $this->pattern( 'pageViewBotPattern' ), $ua );
 	}
 
 	/**
@@ -344,7 +354,7 @@ final class ProducerInputs {
 	 * @param string $ua User-Agent.
 	 */
 	public function matches_ai_browser( string $ua ): bool {
-		return 1 === preg_match( $this->patterns['aiBrowserPattern'], $ua );
+		return 1 === preg_match( $this->pattern( 'aiBrowserPattern' ), $ua );
 	}
 
 	/**
@@ -355,7 +365,7 @@ final class ProducerInputs {
 	public function is_asset_path( string $path ): bool {
 		$segment = substr( $path, (int) strrpos( $path, '/' ) );
 		$dot     = strrpos( $segment, '.' );
-		return false !== $dot && isset( $this->extensions[ strtolower( substr( $segment, $dot + 1 ) ) ] );
+		return false !== $dot && isset( $this->extension_set()[ strtolower( substr( $segment, $dot + 1 ) ) ] );
 	}
 
 	/**
@@ -364,7 +374,7 @@ final class ProducerInputs {
 	 * @param string $path Request path.
 	 */
 	public function is_skipped_path( string $path ): bool {
-		foreach ( $this->prefixes as $prefix ) {
+		foreach ( $this->skipped_prefixes() as $prefix ) {
 			if ( $prefix === $path || 0 === strpos( $path, $prefix . '/' ) ) {
 				return true;
 			}
@@ -387,7 +397,11 @@ final class ProducerInputs {
 	 * @return array<string, string>
 	 */
 	public function patterns(): array {
-		return $this->patterns;
+		$patterns = array();
+		foreach ( array_keys( self::PATTERNS ) as $key ) {
+			$patterns[ $key ] = $this->pattern( $key );
+		}
+		return $patterns;
 	}
 
 	/**
@@ -396,7 +410,7 @@ final class ProducerInputs {
 	 * @return string[]
 	 */
 	public function asset_extensions(): array {
-		return array_keys( $this->extensions );
+		return array_keys( $this->extension_set() );
 	}
 
 	/**
@@ -405,15 +419,78 @@ final class ProducerInputs {
 	 * @return string[]
 	 */
 	public function skipped_prefixes(): array {
+		if ( null === $this->prefixes ) {
+			$prefixes       = self::parse_prefixes( $this->capture['skippedPrefixes'] ?? null );
+			$this->prefixes = array() === $prefixes ? self::SKIPPED_PREFIXES : $prefixes;
+		}
 		return $this->prefixes;
 	}
 
 	/**
+	 * One pattern, delimited: the stored one when it validates, else the
+	 * compiled one. Validated on first use only.
+	 *
+	 * @param string $key Pattern key, e.g. ``siteBotPattern``.
+	 */
+	private function pattern( string $key ): string {
+		if ( ! isset( $this->patterns[ $key ] ) ) {
+			$stored                 = $this->capture[ $key ] ?? null;
+			$this->patterns[ $key ] = '/' . ( self::is_pattern( $stored ) ? $stored : self::PATTERNS[ $key ] ) . '/i';
+		}
+		return $this->patterns[ $key ];
+	}
+
+	/**
+	 * The asset extensions as a set, validated on first use.
+	 *
+	 * @return array<string, true>
+	 */
+	private function extension_set(): array {
+		if ( null === $this->extensions ) {
+			$extensions       = self::parse_extensions( $this->capture['assetExtensions'] ?? null );
+			$this->extensions = array_fill_keys( array() === $extensions ? self::ASSET_EXTENSIONS : $extensions, true );
+		}
+		return $this->extensions;
+	}
+
+	/**
+	 * Validate a synced ``assetExtensions`` list.
+	 *
+	 * @param mixed $value Decoded list.
+	 * @return string[]
+	 */
+	private static function parse_extensions( $value ): array {
+		return self::parse_list(
+			$value,
+			static fn( string $entry ): ?string => 1 === preg_match( self::EXTENSION_GRAMMAR, $entry ) ? $entry : null
+		);
+	}
+
+	/**
+	 * Validate a synced ``skippedPrefixes`` list, folding trailing slashes.
+	 *
+	 * @param mixed $value Decoded list.
+	 * @return string[]
+	 */
+	private static function parse_prefixes( $value ): array {
+		return self::parse_list(
+			$value,
+			static function ( string $entry ): ?string {
+				if ( '' === $entry || '/' !== $entry[0] ) {
+					return null;
+				}
+				$folded = rtrim( $entry, '/' );
+				return '' === $folded ? '/' : $folded;
+			}
+		);
+	}
+
+	/**
 	 * Validate a synced list: the first {@see MAX_LIST_ENTRIES} string entries
-	 * that pass ``$valid``.
+	 * ``$valid`` accepts, in the form it returns.
 	 *
 	 * @param mixed    $value Decoded list.
-	 * @param callable $valid Entry check.
+	 * @param callable $valid Entry check: the kept form, or null to skip.
 	 * @return string[]
 	 */
 	private static function parse_list( $value, callable $valid ): array {
@@ -422,7 +499,8 @@ final class ProducerInputs {
 		}
 		$kept = array();
 		foreach ( $value as $entry ) {
-			if ( is_string( $entry ) && $valid( $entry ) ) {
+			$entry = is_string( $entry ) ? $valid( $entry ) : null;
+			if ( null !== $entry ) {
 				$kept[] = $entry;
 				if ( count( $kept ) >= self::MAX_LIST_ENTRIES ) {
 					break;

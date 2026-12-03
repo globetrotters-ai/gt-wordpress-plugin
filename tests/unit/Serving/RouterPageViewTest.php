@@ -13,6 +13,7 @@ use Globetrotters\AiPresence\Analytics\AiReferrers;
 use Globetrotters\AiPresence\Analytics\EventBuffer;
 use Globetrotters\AiPresence\Analytics\EventRecorder;
 use Globetrotters\AiPresence\Analytics\PageViewCounter;
+use Globetrotters\AiPresence\Analytics\ProducerInputs;
 use Globetrotters\AiPresence\Analytics\Schema;
 use Globetrotters\AiPresence\Analytics\VendorRanges;
 use Globetrotters\AiPresence\Cache\ArtefactCache;
@@ -193,6 +194,26 @@ final class RouterPageViewTest extends TestCase {
 
 		$this->assertSame( array( 204 ), $router->statuses );
 		$this->assertSame( array(), $this->views->writes );
+	}
+
+	public function test_the_body_cap_is_the_synced_limit(): void {
+		ProducerInputs::activate(
+			ProducerInputs::from_stored(
+				array(
+					'version'    => 'v1',
+					'fetched_at' => time(),
+					'capture'    => array(),
+					'limits'     => array( 'pageViewBodyBytes' => 12 ),
+				),
+				time()
+			)
+		);
+		$router = $this->spy_router( '{"p":"/visiter"}' );
+
+		$router->maybe_serve();
+
+		$this->assertSame( array( 204 ), $router->statuses );
+		$this->assertSame( array(), $this->views->writes, 'A 16-byte body is over a 12-byte cap.' );
 	}
 
 	public function test_the_endpoint_never_reads_an_ip_header(): void {

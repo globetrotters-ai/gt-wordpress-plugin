@@ -14,6 +14,7 @@ use Globetrotters\AiPresence\Analytics\EventBuffer;
 use Globetrotters\AiPresence\Analytics\Flusher;
 use Globetrotters\AiPresence\Analytics\IngestResult;
 use Globetrotters\AiPresence\Analytics\IngestTransport;
+use Globetrotters\AiPresence\Analytics\ProducerInputs;
 use Globetrotters\AiPresence\Analytics\ProducerInputsStore;
 use Globetrotters\AiPresence\Analytics\Schema;
 use Globetrotters\AiPresence\Analytics\VendorRanges;
@@ -652,6 +653,40 @@ final class FlusherTest extends TestCase {
 	 * @param IngestTransport     $transport Transport double.
 	 * @param CaptureContext|null $context   Capture context provider.
 	 */
+	public function test_a_run_sends_enough_batches_to_drain_a_full_synced_buffer(): void {
+		$this->assertSame( 5, Flusher::batches_per_run() );
+
+		ProducerInputs::activate(
+			ProducerInputs::from_stored(
+				array(
+					'version'    => 'v1',
+					'fetched_at' => time(),
+					'capture'    => array(),
+					'limits'     => array( 'bufferEvents' => 20000 ),
+				),
+				time()
+			)
+		);
+		$this->assertSame( 20, Flusher::batches_per_run() );
+
+		ProducerInputs::activate(
+			ProducerInputs::from_stored(
+				array(
+					'version'    => 'v1',
+					'fetched_at' => time(),
+					'capture'    => array(),
+					'limits'     => array(
+						'bufferEvents'       => 20000,
+						'siteEventsPerBatch' => 500,
+						'batchesPerMinute'   => 30,
+					),
+				),
+				time()
+			)
+		);
+		$this->assertSame( 30, Flusher::batches_per_run(), 'Never past the per-org batch rate.' );
+	}
+
 	public function test_synced_limits_set_the_batch_caps_and_the_count_clip(): void {
 		( new ProducerInputsStore() )->replace(
 			'v1',

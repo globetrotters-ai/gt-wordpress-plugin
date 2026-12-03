@@ -12,7 +12,8 @@ namespace Globetrotters\AiPresence\Analytics;
 /**
  * Appends events and keeps the buffer inside the contract's bounds.
  *
- * Bounded at 5000 events or 512KB, whichever comes first. On overflow the
+ * Bounded by the ``bufferEvents`` and ``bufferBytes`` limits ({@see ProducerInputs}:
+ * synced, else 5000 events and 512KB), whichever comes first. On overflow the
  * **oldest** events are dropped and counted: incompleteness has to be measured
  * rather than invisible, because a gap in the numbers is otherwise
  * indistinguishable from an absence of traffic. The count ships in the next
@@ -26,9 +27,10 @@ namespace Globetrotters\AiPresence\Analytics;
  *
  * Those same prunes double as the fill gauge. Once one finds the buffer past
  * {@see HIGH_WATER_PERCENT}, ``append()`` says so, and the caller can ask for a
- * flush ahead of the recurring 15-minute one. Without that the buffer's own
- * bound is the site's throughput ceiling — roughly 1,500 events per interval,
- * about 1.7 requests a second — and everything above it is dropped. The gauge
+ * flush ahead of the recurring one. Without that the buffer's own bound is the
+ * site's throughput ceiling — with the compiled limits roughly 1,500 events per
+ * 15-minute interval, about 1.7 requests a second — and everything above it is
+ * dropped. The gauge
  * costs nothing: the prune has already run the aggregate the answer comes from.
  */
 final class EventBuffer {
@@ -49,7 +51,7 @@ final class EventBuffer {
 	 *
 	 * Low enough to leave headroom for the traffic that arrives while the
 	 * loopback is still in flight, high enough that an ordinary trickle of hits
-	 * never asks: a quiet site keeps flushing on the 15-minute schedule alone.
+	 * never asks: a quiet site keeps flushing on the recurring schedule alone.
 	 */
 	private const HIGH_WATER_PERCENT = 60;
 

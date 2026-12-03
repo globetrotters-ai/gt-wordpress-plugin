@@ -61,12 +61,13 @@ final class Flusher {
 	private const LOCK_TTL_SECONDS = 300;
 
 	/**
-	 * Batches one run will send before giving the buffer back to the schedule.
+	 * Fewest batches one run will send before giving the buffer back to the
+	 * schedule; {@see batches_per_run()} raises it when the synced limits need.
 	 *
 	 * A backlog bigger than one batch must not take an hour to drain: hits older
 	 * than 90 minutes when the flush lands are re-stamped to arrival time, which
-	 * silently mis-buckets them. Five batches covers the entire buffer bound in a
-	 * single run and stays two orders of magnitude under the 60-batches-per-minute
+	 * silently mis-buckets them. With the compiled limits five batches cover the
+	 * entire buffer bound in a single run, well under the 60-batches-per-minute
 	 * per-org ceiling.
 	 */
 	private const MAX_BATCHES_PER_RUN = 5;
@@ -110,7 +111,7 @@ final class Flusher {
 	/**
 	 * Run one flush. Returns true when at least one batch was accepted.
 	 *
-	 * Drains up to {@see MAX_BATCHES_PER_RUN} batches, stopping at the first
+	 * Drains up to {@see batches_per_run()} batches, stopping at the first
 	 * rejection — a failing endpoint gets one attempt per run, not five.
 	 */
 	public function run(): bool {
@@ -125,8 +126,9 @@ final class Flusher {
 			$this->close_page_view_days();
 			$this->context_block = null === $this->context ? null : $this->context->snapshot();
 
-			$sent = false;
-			for ( $batch = 0; $batch < self::MAX_BATCHES_PER_RUN; $batch++ ) {
+			$sent    = false;
+			$batches = self::batches_per_run();
+			for ( $batch = 0; $batch < $batches; $batch++ ) {
 				if ( ! $this->flush_once() ) {
 					break;
 				}
@@ -161,17 +163,35 @@ final class Flusher {
 	}
 
 	/**
+	 * How many batches one run may send: enough to drain a full buffer at the
+	 * synced batch size, never fewer than {@see MAX_BATCHES_PER_RUN}, never more
+	 * than the backend's per-org ``batchesPerMinute``.
+	 */
+	public static function batches_per_run(): int {
+		$inputs = ProducerInputs::current();
+		$needed = (int) ceil( $inputs->limit( 'bufferEvents' ) / self::claim_size() );
+		return min( $inputs->limit( 'batchesPerMinute' ), max( self::MAX_BATCHES_PER_RUN, $needed ) );
+	}
+
+	/**
+	 * Events one batch claims. One buffer feeds both lanes, so no more than
+	 * the tighter of the two caps: neither ``events`` nor ``siteEvents`` can
+	 * exceed its own.
+	 */
+	private static function claim_size(): int {
+		$inputs = ProducerInputs::current();
+		return min( $inputs->limit( 'eventsPerBatch' ), $inputs->limit( 'siteEventsPerBatch' ) );
+	}
+
+	/**
 	 * Claim, send, and settle one batch.
 	 */
 	private function flush_once(): bool {
 		$this->buffer->prune();
 
-		$inputs = ProducerInputs::current();
-		// One buffer feeds both lanes, so a batch claims no more than the tighter
-		// of the two caps: neither ``events`` nor ``siteEvents`` can exceed its own.
-		$claimed             = $this->buffer->claim( min( $inputs->limit( 'eventsPerBatch' ), $inputs->limit( 'siteEventsPerBatch' ) ) );
+		$claimed             = $this->buffer->claim( self::claim_size() );
 		$store               = $this->page_view_store();
-		$views               = null === $store ? array() : $store->sealed( $inputs->limit( 'pageViewsPerBatch' ) );
+		$views               = null === $store ? array() : $store->sealed( ProducerInputs::current()->limit( 'pageViewsPerBatch' ) );
 		$this->found_nothing = array() === $claimed && array() === $views;
 		if ( $this->found_nothing ) {
 			$this->options->update_flush_state( array( 'last_flush_attempt' => time() ) );
@@ -266,7 +286,7 @@ final class Flusher {
 		);
 		$store->seal(
 			gmdate( 'Y-m-d', $now ),
-			self::MAX_BATCHES_PER_RUN * $inputs->limit( 'pageViewsPerBatch' )
+			self::batches_per_run() * $inputs->limit( 'pageViewsPerBatch' )
 		);
 	}
 

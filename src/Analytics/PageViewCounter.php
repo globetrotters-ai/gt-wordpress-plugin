@@ -57,8 +57,9 @@ final class PageViewCounter {
 	public const PATH = '/.well-known/globetrotters/pv';
 
 	/**
-	 * Largest request body read, in bytes. A real beacon is ~20 bytes plus the
-	 * path, and a path past the backend's cap is discarded anyway.
+	 * Largest request body read, in bytes: the compiled floor of the
+	 * ``pageViewBodyBytes`` limit. A real beacon is ~20 bytes plus the path,
+	 * and a path past the backend's cap is discarded anyway.
 	 */
 	public const MAX_BODY_BYTES = 1024;
 
@@ -69,32 +70,15 @@ final class PageViewCounter {
 	public const MAX_PATH_BYTES = 512;
 
 	/**
-	 * Per-path increments a minute, enforced only where a persistent object
-	 * cache makes it free. Well above any real page on a destination site; its
+	 * Per-path increments a minute (the compiled floor of the
+	 * ``pageViewsPerPathPerMinute`` limit), enforced only where a persistent
+	 * object cache makes it free. Well above any real page on a destination site; its
 	 * job is to stop one scripted loop inflating one page, not to meter people.
 	 */
 	public const MAX_PER_PATH_PER_MINUTE = 120;
 
 	public const BUCKET_BROWSER    = 'browser';
 	public const BUCKET_AI_BROWSER = 'ai_browser';
-
-	/**
-	 * Obvious automation. A headless runtime can execute the page's script, and
-	 * a crawler that does is still not a person reading the page, so a UA
-	 * carrying any of these markers is not counted at all.
-	 *
-	 * ``bot`` not preceded by ``cu``: CUBOT is an Android phone brand whose
-	 * model names land in the UA (``Android 10; CUBOT X30``), and its owners
-	 * are people.
-	 */
-	private const BOT_MARKER = '/(?<!cu)bot|crawl|spider|slurp|fetch|python|curl|wget|go-http|headlesschrome|phantomjs|lighthouse|preview/i';
-
-	/**
-	 * A browser driven by an AI assistant (ChatGPT agent and Atlas, Comet,
-	 * Perplexity, Claude). It ran the page's script, so it is counted — in a
-	 * bucket of its own, because it is a visit the customer reads differently.
-	 */
-	private const AI_BROWSER_MARKER = '/chatgpt|oai-|comet|perplexity|claude/i';
 
 	private const CACHE_GROUP = 'gtaip_pv';
 
@@ -202,7 +186,7 @@ final class PageViewCounter {
 			return 2 === $written;
 		}
 
-		if ( $this->store->distinct_paths( $day ) <= PageViewStore::MAX_PATHS_PER_DAY ) {
+		if ( $this->store->distinct_paths( $day ) <= ProducerInputs::current()->limit( 'pageViewPathsPerDay' ) ) {
 			return true;
 		}
 
@@ -291,9 +275,13 @@ final class PageViewCounter {
 	/**
 	 * The coarse bucket for a User-Agent, or null when it is not counted.
 	 *
-	 * An empty UA is not a browser. The bot marker is tested first, so a
-	 * crawler that names an AI vendor (``ClaudeBot``, ``PerplexityBot``) is
-	 * never mistaken for an AI-driven browser.
+	 * An empty UA is not a browser. The page-view bot pattern is tested first,
+	 * so a crawler that names an AI vendor (``ClaudeBot``, ``PerplexityBot``) is
+	 * never mistaken for an AI-driven browser. A headless runtime can execute
+	 * the page's script, and a crawler that does is still not a person reading
+	 * the page, so a UA carrying a bot marker is not counted at all. A browser
+	 * driven by an AI assistant ran the page's script, so it is counted, in a
+	 * bucket of its own. Both patterns come from {@see ProducerInputs}.
 	 *
 	 * A beacon carrying ``Signature-Agent`` (contract v7) is an agent-driven
 	 * browser whatever its UA says: Meta Muse sends a stock Chrome one. As
@@ -303,10 +291,11 @@ final class PageViewCounter {
 	 * @param string $signature_agent ``Signature-Agent`` header, or ''.
 	 */
 	public static function bucket( string $ua, string $signature_agent = '' ): ?string {
-		if ( '' === trim( $ua ) || 1 === preg_match( self::BOT_MARKER, $ua ) ) {
+		$inputs = ProducerInputs::current();
+		if ( '' === trim( $ua ) || $inputs->matches_page_view_bot( $ua ) ) {
 			return null;
 		}
-		return RequestSignature::is_signed( $signature_agent ) || 1 === preg_match( self::AI_BROWSER_MARKER, $ua )
+		return RequestSignature::is_signed( $signature_agent ) || $inputs->matches_ai_browser( $ua )
 			? self::BUCKET_AI_BROWSER
 			: self::BUCKET_BROWSER;
 	}
@@ -333,7 +322,7 @@ final class PageViewCounter {
 	 * @return array{path:string, r:string, u:string}|null
 	 */
 	private static function beacon_from_body( string $body ): ?array {
-		if ( '' === $body || strlen( $body ) > self::MAX_BODY_BYTES ) {
+		if ( '' === $body || strlen( $body ) > ProducerInputs::current()->limit( 'pageViewBodyBytes' ) ) {
 			return null;
 		}
 		$decoded = json_decode( $body, true );
@@ -457,7 +446,7 @@ final class PageViewCounter {
 		$key = md5( $path ) . ':' . intdiv( time(), MINUTE_IN_SECONDS );
 		wp_cache_add( $key, 0, self::CACHE_GROUP, 2 * MINUTE_IN_SECONDS );
 		$seen = wp_cache_incr( $key, 1, self::CACHE_GROUP );
-		return is_int( $seen ) && $seen > self::MAX_PER_PATH_PER_MINUTE;
+		return is_int( $seen ) && $seen > ProducerInputs::current()->limit( 'pageViewsPerPathPerMinute' );
 	}
 
 	/**

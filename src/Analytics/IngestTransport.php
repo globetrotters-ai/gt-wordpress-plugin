@@ -22,6 +22,9 @@ namespace Globetrotters\AiPresence\Analytics;
  */
 interface IngestTransport {
 
+	// The constants below are the compiled floors; the caps in force are the
+	// synced ``limits`` ({@see ProducerInputs}) when there are any.
+
 	/**
 	 * Largest batch the backend accepts. Excess events are discarded server-side,
 	 * so a conforming producer splits instead and keeps the remainder buffered.

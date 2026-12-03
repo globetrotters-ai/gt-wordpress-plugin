@@ -36,6 +36,7 @@ delete_option( 'gtaip_cache_exclusion_applied' );
 delete_option( 'gtaip_vendor_ranges' );
 delete_option( 'gtaip_ai_referrers' );
 delete_option( 'gtaip_ai_user_agents' );
+delete_option( 'gtaip_producer_inputs' );
 delete_option( 'gtaip_cdn_markers' );
 
 // Clear every scheduled event (recurring + any queued single events).

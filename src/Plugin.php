@@ -22,6 +22,8 @@ use Globetrotters\AiPresence\Analytics\MysqlEventStore;
 use Globetrotters\AiPresence\Analytics\MysqlPageViewStore;
 use Globetrotters\AiPresence\Analytics\PageCacheExclusion;
 use Globetrotters\AiPresence\Analytics\PageViewCounter;
+use Globetrotters\AiPresence\Analytics\ProducerInputs;
+use Globetrotters\AiPresence\Analytics\ProducerInputsStore;
 use Globetrotters\AiPresence\Analytics\Schema;
 use Globetrotters\AiPresence\Analytics\SiteCapture;
 use Globetrotters\AiPresence\Analytics\VendorRanges;
@@ -78,7 +80,7 @@ final class Plugin {
 		$this->referrers   = new AiReferrers();
 		$this->user_agents = new AiUserAgents();
 		$this->exclusion   = new PageCacheExclusion( $this->options );
-		$this->ranges      = new VendorRanges( $this->options, $this->referrers, $this->exclusion, $this->user_agents );
+		$this->ranges      = new VendorRanges( $this->options, $this->referrers, $this->exclusion, $this->user_agents, new ProducerInputsStore() );
 		$this->context     = new CaptureContext( $this->options, $this->ranges, null, $this->exclusion );
 		// Built before the recorder: capture asks the scheduler for an early flush
 		// when the buffer fills, and the scheduler needs nothing from capture.
@@ -108,6 +110,8 @@ final class Plugin {
 		// requests never ask what the apex serves.
 		$options = $this->options;
 		ServedSet::load_with( static fn(): string => (string) $options->state()['served'] );
+		// The synced capture lists and limits, over the compiled ones.
+		ProducerInputs::load_with( static fn() => get_option( ProducerInputsStore::OPTION, array() ) );
 		( new Router( $this->cache, $this->options, $this->recorder, new PageViewCounter( $this->page_views, $this->referrers ) ) )->register();
 		( new HeadInjector( $this->cache ) )->register();
 		( new LinkHeader( $this->cache ) )->register();

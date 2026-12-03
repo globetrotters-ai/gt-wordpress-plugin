@@ -14,6 +14,7 @@ use Globetrotters\AiPresence\Analytics\EventBuffer;
 use Globetrotters\AiPresence\Analytics\Flusher;
 use Globetrotters\AiPresence\Analytics\IngestResult;
 use Globetrotters\AiPresence\Analytics\IngestTransport;
+use Globetrotters\AiPresence\Analytics\ProducerInputsStore;
 use Globetrotters\AiPresence\Analytics\Schema;
 use Globetrotters\AiPresence\Analytics\VendorRanges;
 use Globetrotters\AiPresence\Settings\Options;
@@ -651,6 +652,34 @@ final class FlusherTest extends TestCase {
 	 * @param IngestTransport     $transport Transport double.
 	 * @param CaptureContext|null $context   Capture context provider.
 	 */
+	public function test_synced_limits_set_the_batch_caps_and_the_count_clip(): void {
+		( new ProducerInputsStore() )->replace(
+			'v1',
+			null,
+			array(
+				'eventsPerBatch'     => 3,
+				'siteEventsPerBatch' => 2,
+				'pageViewsPerBatch'  => 1,
+				'pageViewCount'      => 5,
+			),
+			time()
+		);
+		$this->events->bytes_override = 1024;
+		$this->fill( 5 );
+		for ( $i = 0; $i < 9; $i++ ) {
+			$this->views->increment( self::day( 1 ), '/a', 'browser' );
+		}
+		$this->views->increment( self::day( 1 ), '/b', 'browser' );
+		$transport = new FakeIngestTransport();
+
+		$this->flusher( $transport )->run();
+
+		// The tighter of the two event caps: 2, 2, 1.
+		$this->assertSame( array( 2, 2, 1 ), array_map( fn( $i ) => count( $transport->envelope( $i )['events'] ), array( 0, 1, 2 ) ) );
+		$this->assertCount( 1, $transport->envelope( 0 )['pageViews'] );
+		$this->assertSame( 5, $transport->envelope( 0 )['pageViews'][0]['count'] );
+	}
+
 	private function flusher( IngestTransport $transport, ?CaptureContext $context = null ): Flusher {
 		return new Flusher( $this->buffer, $transport, $this->options, $this->views, $context );
 	}

@@ -11,6 +11,7 @@ namespace Globetrotters\AiPresence\Serving;
 
 use Globetrotters\AiPresence\Analytics\EventRecorder;
 use Globetrotters\AiPresence\Analytics\PageViewCounter;
+use Globetrotters\AiPresence\Analytics\ProducerInputs;
 use Globetrotters\AiPresence\Analytics\RequestSignature;
 use Globetrotters\AiPresence\Analytics\SiteCapture;
 use Globetrotters\AiPresence\Cache\ArtefactCache;
@@ -280,11 +281,12 @@ class Router {
 		}
 
 		$declared = isset( $_SERVER['CONTENT_LENGTH'] ) ? (int) $_SERVER['CONTENT_LENGTH'] : 0;
+		$cap      = ProducerInputs::current()->limit( 'pageViewBodyBytes' );
 		// Read one byte past the cap, so an oversized body is recognised as one
 		// rather than silently truncated into something that parses.
-		$body = $declared > PageViewCounter::MAX_BODY_BYTES
+		$body = $declared > $cap
 			? ''
-			: $this->read_body( PageViewCounter::MAX_BODY_BYTES + 1 );
+			: $this->read_body( $cap + 1 );
 
 		$this->page_views->handle(
 			self::header( 'HTTP_ORIGIN' ),

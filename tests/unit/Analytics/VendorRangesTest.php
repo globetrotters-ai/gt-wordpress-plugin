@@ -10,6 +10,8 @@ namespace Globetrotters\AiPresence\Tests\Unit\Analytics;
 use Brain\Monkey\Functions;
 use Globetrotters\AiPresence\Analytics\AiReferrers;
 use Globetrotters\AiPresence\Analytics\AiUserAgents;
+use Globetrotters\AiPresence\Analytics\ProducerInputs;
+use Globetrotters\AiPresence\Analytics\ProducerInputsStore;
 use Globetrotters\AiPresence\Analytics\PageCacheExclusion;
 use Globetrotters\AiPresence\Analytics\VendorRanges;
 use Globetrotters\AiPresence\Settings\Options;
@@ -22,6 +24,7 @@ use WP_Error;
  * @covers \Globetrotters\AiPresence\Analytics\IpRange
  * @covers \Globetrotters\AiPresence\Analytics\AiReferrers
  * @covers \Globetrotters\AiPresence\Analytics\AiUserAgents
+ * @covers \Globetrotters\AiPresence\Analytics\ProducerInputsStore
  */
 final class VendorRangesTest extends TestCase {
 
@@ -496,12 +499,95 @@ final class VendorRangesTest extends TestCase {
 		$this->assertSame( array( array( 'name' => 'GPTBot' ) ), $agents->agents() );
 	}
 
+	public function test_one_fetch_stores_capture_and_limits_and_runs_on_them(): void {
+		$inputs = new ProducerInputsStore();
+
+		$this->assertTrue( $this->ranges( null, null, $inputs )->refresh() );
+
+		$this->assertSame( 'v1', $inputs->version() );
+		$stored = $this->store[ ProducerInputsStore::OPTION ];
+		$this->assertSame( array( 'siteBotPattern' => 'bot|newagent', 'assetExtensions' => array( 'css', 'heic' ) ), $stored['capture'] );
+		$this->assertSame( array( 'eventsPerBatch' => 500 ), $stored['limits'] );
+		$this->assertArrayNotHasKey( 'capture', $this->store[ VendorRanges::OPTION ] );
+		// The same request already runs on them.
+		$this->assertTrue( ProducerInputs::current()->matches_site_bot( 'NewAgent/1.0' ) );
+		$this->assertSame( 500, ProducerInputs::current()->limit( 'eventsPerBatch' ) );
+		$this->assertSame( 5000, ProducerInputs::current()->limit( 'bufferEvents' ) );
+	}
+
+	public function test_no_etag_while_the_producer_inputs_are_missing(): void {
+		// An upgrade: every other list current, no capture or limits stored yet.
+		$this->seed( 'v1', time() - 2 * DAY_IN_SECONDS );
+		$this->seed_referrers( 'v1', time() - 2 * DAY_IN_SECONDS );
+		$inputs = new ProducerInputsStore();
+
+		$this->ranges( null, null, $inputs )->refresh();
+
+		$this->assertArrayNotHasKey( 'If-None-Match', $this->requests[0]['args']['headers'] );
+		$this->assertSame( 'v1', $inputs->version() );
+	}
+
+	public function test_an_upgrade_without_the_producer_inputs_fetches_within_the_hour(): void {
+		$this->seed( 'v1', time() - 2 * HOUR_IN_SECONDS );
+		$this->seed_referrers( 'v1', time() - 2 * HOUR_IN_SECONDS );
+
+		$this->assertTrue( $this->ranges( null, null, new ProducerInputsStore() )->is_due() );
+	}
+
+	public function test_a_304_restamps_the_producer_inputs(): void {
+		$this->seed( 'v1', time() - 13 * DAY_IN_SECONDS );
+		$this->seed_referrers( 'v1', time() - 13 * DAY_IN_SECONDS );
+		$inputs = new ProducerInputsStore();
+		$inputs->replace( 'v1', null, array( 'eventsPerBatch' => 500 ), time() - 20 * DAY_IN_SECONDS );
+		$this->assertSame( 1000, ProducerInputs::from_stored( $this->store[ ProducerInputsStore::OPTION ], time() )->limit( 'eventsPerBatch' ), 'Stale before the 304.' );
+		$this->response = array(
+			'code' => 304,
+			'body' => '',
+		);
+
+		$this->assertTrue( $this->ranges( null, null, $inputs )->refresh() );
+
+		$this->assertSame( '"v1"', $this->requests[0]['args']['headers']['If-None-Match'] );
+		$this->assertGreaterThan( time() - 5, $this->store[ ProducerInputsStore::OPTION ]['fetched_at'] );
+		$this->assertSame( 500, ProducerInputs::current()->limit( 'eventsPerBatch' ) );
+	}
+
+	public function test_a_200_without_capture_or_limits_runs_on_the_compiled_values(): void {
+		$inputs = new ProducerInputsStore();
+		$inputs->replace( 'v0', array( 'siteBotPattern' => 'newagent' ), array( 'eventsPerBatch' => 500 ), time() );
+		$this->response = array(
+			'code' => 200,
+			'body' => self::body( 'v2', false ),
+		);
+
+		$this->assertTrue( $this->ranges( null, null, $inputs )->refresh() );
+
+		$this->assertSame( 'v2', $inputs->version() );
+		$this->assertSame( 1000, ProducerInputs::current()->limit( 'eventsPerBatch' ) );
+		$this->assertFalse( ProducerInputs::current()->matches_site_bot( 'NewAgent/1.0' ) );
+	}
+
+	public function test_a_failure_keeps_the_previous_producer_inputs(): void {
+		$inputs = new ProducerInputsStore();
+		$inputs->replace( 'v1', null, array( 'eventsPerBatch' => 500 ), time() - DAY_IN_SECONDS );
+		$before         = $this->store[ ProducerInputsStore::OPTION ];
+		$this->response = array(
+			'code' => 500,
+			'body' => '',
+		);
+
+		$this->assertFalse( $this->ranges( null, null, $inputs )->refresh() );
+
+		$this->assertSame( $before, $this->store[ ProducerInputsStore::OPTION ] );
+	}
+
 	/**
-	 * @param PageCacheExclusion|null $exclusion   The cache exclusion store, when wired.
-	 * @param AiUserAgents|null       $user_agents The AI crawler registry store, when wired.
+	 * @param PageCacheExclusion|null  $exclusion   The cache exclusion store, when wired.
+	 * @param AiUserAgents|null        $user_agents The AI crawler registry store, when wired.
+	 * @param ProducerInputsStore|null $inputs      The capture and limits store, when wired.
 	 */
-	private function ranges( ?PageCacheExclusion $exclusion = null, ?AiUserAgents $user_agents = null ): VendorRanges {
-		return new VendorRanges( new Options(), null, $exclusion, $user_agents );
+	private function ranges( ?PageCacheExclusion $exclusion = null, ?AiUserAgents $user_agents = null, ?ProducerInputsStore $inputs = null ): VendorRanges {
+		return new VendorRanges( new Options(), null, $exclusion, $user_agents, $inputs );
 	}
 
 	/**
@@ -579,6 +665,17 @@ final class VendorRangesTest extends TestCase {
 					'fallbackGroup' => 'Googlebot',
 				),
 				array( 'name' => 'not a token' ),
+			);
+			$document['capture']                  = array(
+				'siteBotPattern'   => 'bot|newagent',
+				'aiBrowserPattern' => 'chatgpt|(oops',
+				'assetExtensions'  => array( 'css', 'heic', 'BAD' ),
+				'unknownKey'       => 'ignored',
+			);
+			$document['limits']                   = array(
+				'eventsPerBatch' => 500,
+				'bufferEvents'   => -1,
+				'bogus'          => 1,
 			);
 		}
 		return (string) json_encode( $document );

@@ -9,6 +9,7 @@ namespace Globetrotters\AiPresence\Tests\Unit\Analytics;
 
 use Globetrotters\AiPresence\Analytics\Event;
 use Globetrotters\AiPresence\Analytics\EventBuffer;
+use Globetrotters\AiPresence\Analytics\ProducerInputsStore;
 use Globetrotters\AiPresence\Settings\Options;
 use Globetrotters\AiPresence\Tests\Support\FakeEventStore;
 use Globetrotters\AiPresence\Tests\Support\WpOptions;
@@ -190,6 +191,20 @@ final class EventBufferTest extends TestCase {
 
 		$this->assertSame( 0, $this->buffer->count() );
 		$this->assertSame( 0, $this->buffer->dropped_total() );
+	}
+
+	public function test_synced_limits_set_the_buffer_bounds(): void {
+		( new ProducerInputsStore() )->replace(
+			'v1',
+			null,
+			array( 'bufferEvents' => 10 ),
+			time()
+		);
+		$this->events->bytes_override = 1024;
+		$this->fill( 13 );
+
+		$this->assertSame( 3, $this->buffer->prune() );
+		$this->assertSame( 10, $this->buffer->count() );
 	}
 
 	/**

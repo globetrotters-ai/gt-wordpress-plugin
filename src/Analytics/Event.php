@@ -33,7 +33,9 @@ final class Event {
 	public const KIND_SITE = 'site';
 
 	/**
-	 * Longest string field the backend keeps before clipping.
+	 * Longest string field the backend keeps before clipping: the compiled
+	 * floor of the ``fieldChars`` limit, and also the buffer columns' width
+	 * (``varchar(512)``), so a synced value can tighten the clip, never widen it.
 	 */
 	public const MAX_FIELD_CHARS = 512;
 
@@ -342,8 +344,7 @@ final class Event {
 	 * @param string $value Raw field value.
 	 */
 	private static function clip( string $value ): string {
-		return strlen( $value ) > self::MAX_FIELD_CHARS
-			? substr( $value, 0, self::MAX_FIELD_CHARS )
-			: $value;
+		$max = min( self::MAX_FIELD_CHARS, ProducerInputs::current()->limit( 'fieldChars' ) );
+		return strlen( $value ) > $max ? substr( $value, 0, $max ) : $value;
 	}
 }

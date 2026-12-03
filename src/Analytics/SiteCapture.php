@@ -35,20 +35,10 @@ use Throwable;
 final class SiteCapture {
 
 	/**
-	 * The coarse UA gate, verbatim from the contract.
-	 */
-	public const BOT_MARKER = '/bot|crawl|spider|slurp|fetch|compatible;|gpt|claude|perplexity|python|curl|wget|go-http|headlesschrome|phantomjs/i';
-
-	/**
 	 * WordPress's own directories and root scripts. Not a bare ``/wp-`` prefix:
 	 * a permalink like ``/wp-performance-tips`` is a site page.
 	 */
 	private const WP_INTERNAL = '#^/wp-(?:admin|content|includes|json)(?:/|$)|^/wp-[a-z-]+\.php(?:/|$)#';
-
-	/**
-	 * Static asset extensions: never a page, whatever served them.
-	 */
-	private const ASSET_EXTENSION = '/\.(?:css|js|mjs|map|json|xml|txt|png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|woff2?|ttf|otf|eot|mp4|webm|mov|mp3|wav|ogg|m4a|pdf|zip|gz|tgz|rar|7z|csv|rss|atom)$/i';
 
 	/**
 	 * Set when this request was already answered (and captured, where it is
@@ -191,13 +181,13 @@ final class SiteCapture {
 	}
 
 	/**
-	 * The UA gate: a broad bot marker, or no ``Mozilla/`` browser token at all
-	 * (an empty UA included).
+	 * The UA gate: the site bot pattern ({@see ProducerInputs}: synced, else
+	 * compiled), or no ``Mozilla/`` browser token at all (an empty UA included).
 	 *
 	 * @param string $ua User-Agent.
 	 */
 	public static function is_bot_ua( string $ua ): bool {
-		return 1 === preg_match( self::BOT_MARKER, $ua ) || false === strpos( $ua, 'Mozilla/' );
+		return false === strpos( $ua, 'Mozilla/' ) || ProducerInputs::current()->matches_site_bot( $ua );
 	}
 
 	/**
@@ -229,12 +219,14 @@ final class SiteCapture {
 
 	/**
 	 * Paths that are never a site page: WordPress internals, the counter
-	 * endpoint, the artefact set, the profiler, static assets.
+	 * endpoint, the artefact set, the profiler, and — from {@see ProducerInputs}
+	 * — the skipped prefixes and static assets.
 	 *
 	 * @param string $path Normalised path.
 	 */
 	public static function is_excluded_path( string $path ): bool {
-		if ( 1 === preg_match( self::WP_INTERNAL, $path ) || 0 === strpos( $path, '/xmlrpc.php' ) || '/.well-known' === $path || 0 === strpos( $path, '/.well-known/' ) ) {
+		$inputs = ProducerInputs::current();
+		if ( 1 === preg_match( self::WP_INTERNAL, $path ) || 0 === strpos( $path, '/xmlrpc.php' ) || $inputs->is_skipped_path( $path ) ) {
 			return true;
 		}
 		if ( 0 === strpos( $path, '/_profiler' ) || 0 === strpos( $path, '/_wdt' ) ) {
@@ -243,7 +235,7 @@ final class SiteCapture {
 		if ( PageViewCounter::PATH === $path || null !== \Globetrotters\AiPresence\Serving\ContentTypes::resolve( ltrim( $path, '/' ) ) ) {
 			return true;
 		}
-		return 1 === preg_match( self::ASSET_EXTENSION, $path );
+		return $inputs->is_asset_path( $path );
 	}
 
 	/**

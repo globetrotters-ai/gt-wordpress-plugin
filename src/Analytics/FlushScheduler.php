@@ -76,8 +76,10 @@ final class FlushScheduler implements FlushRequest {
 	public function add_schedules( array $schedules ): array {
 		if ( ! isset( $schedules[ self::SCHEDULE ] ) ) {
 			$schedules[ self::SCHEDULE ] = array(
-				'interval' => 15 * MINUTE_IN_SECONDS,
-				'display'  => __( 'Every 15 minutes (Globetrotters reporting)', 'globetrotters-ai-presence' ),
+				// The synced ``flushIntervalSeconds``, else 15 minutes. WP-Cron reads
+				// it when it re-arms the event, so a change needs no reschedule.
+				'interval' => ProducerInputs::current()->limit( 'flushIntervalSeconds' ),
+				'display'  => __( 'Globetrotters reporting flush', 'globetrotters-ai-presence' ),
 			);
 		}
 		return $schedules;

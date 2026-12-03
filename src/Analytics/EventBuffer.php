@@ -33,6 +33,9 @@ namespace Globetrotters\AiPresence\Analytics;
  */
 final class EventBuffer {
 
+	/**
+	 * The compiled floors of the ``bufferEvents`` and ``bufferBytes`` limits.
+	 */
 	public const MAX_EVENTS = 5000;
 	public const MAX_BYTES  = 524288;
 
@@ -98,20 +101,22 @@ final class EventBuffer {
 	 * Enforce both bounds, dropping oldest. Returns how many events were dropped.
 	 */
 	public function prune(): int {
-		$stats   = $this->store->stats();
-		$dropped = 0;
+		$stats      = $this->store->stats();
+		$dropped    = 0;
+		$max_events = ProducerInputs::current()->limit( 'bufferEvents' );
+		$max_bytes  = ProducerInputs::current()->limit( 'bufferBytes' );
 
-		if ( $stats['count'] > self::MAX_EVENTS ) {
-			$dropped += $this->store->delete_oldest( $stats['count'] - self::MAX_EVENTS );
+		if ( $stats['count'] > $max_events ) {
+			$dropped += $this->store->delete_oldest( $stats['count'] - $max_events );
 			$stats    = $this->store->stats();
 		}
 
 		for ( $pass = 0; $pass < self::TRIM_PASSES; $pass++ ) {
-			if ( $stats['bytes'] <= self::MAX_BYTES || $stats['count'] < 1 ) {
+			if ( $stats['bytes'] <= $max_bytes || $stats['count'] < 1 ) {
 				break;
 			}
 			$average  = max( 1, (int) ceil( $stats['bytes'] / $stats['count'] ) );
-			$excess   = $stats['bytes'] - self::MAX_BYTES;
+			$excess   = $stats['bytes'] - $max_bytes;
 			$remove   = min( $stats['count'], max( 1, (int) ceil( $excess / $average ) ) );
 			$dropped += $this->store->delete_oldest( $remove );
 			$stats    = $this->store->stats();
@@ -136,8 +141,9 @@ final class EventBuffer {
 	 * @param array{count:int, bytes:int} $stats Buffer stats.
 	 */
 	private static function is_over_high_water( array $stats ): bool {
-		return $stats['count'] * 100 >= self::MAX_EVENTS * self::HIGH_WATER_PERCENT
-			|| $stats['bytes'] * 100 >= self::MAX_BYTES * self::HIGH_WATER_PERCENT;
+		$inputs = ProducerInputs::current();
+		return $stats['count'] * 100 >= $inputs->limit( 'bufferEvents' ) * self::HIGH_WATER_PERCENT
+			|| $stats['bytes'] * 100 >= $inputs->limit( 'bufferBytes' ) * self::HIGH_WATER_PERCENT;
 	}
 
 	/**

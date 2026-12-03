@@ -42,6 +42,9 @@ use Globetrotters\AiPresence\Settings\Options;
  * The AI crawler registry (``aiUserAgents``) rides along under the same rule,
  * into {@see AiUserAgents}' own option: ``/robots.txt`` reads it and must never
  * load this list.
+ *
+ * ``capture`` and ``limits`` (contract v8) ride along the same way, into
+ * {@see ProducerInputsStore}'s own option, under the same rule.
  */
 final class VendorRanges {
 
@@ -77,6 +80,8 @@ final class VendorRanges {
 
 	private ?AiUserAgents $user_agents;
 
+	private ?ProducerInputsStore $inputs;
+
 	/**
 	 * Packed spans for this request, built on first use.
 	 *
@@ -87,16 +92,18 @@ final class VendorRanges {
 	/**
 	 * Wire the settings and the store for the document's AI referrer list.
 	 *
-	 * @param Options                 $options   Plugin settings.
-	 * @param AiReferrers|null        $referrers Where the document's AI referrer list is stored.
-	 * @param PageCacheExclusion|null $exclusion Where the document's cache exclusion list is stored.
-	 * @param AiUserAgents|null       $user_agents Where the document's AI crawler registry is stored.
+	 * @param Options                  $options   Plugin settings.
+	 * @param AiReferrers|null         $referrers Where the document's AI referrer list is stored.
+	 * @param PageCacheExclusion|null  $exclusion Where the document's cache exclusion list is stored.
+	 * @param AiUserAgents|null        $user_agents Where the document's AI crawler registry is stored.
+	 * @param ProducerInputsStore|null $inputs      Where the document's ``capture`` and ``limits`` are stored.
 	 */
-	public function __construct( Options $options, ?AiReferrers $referrers = null, ?PageCacheExclusion $exclusion = null, ?AiUserAgents $user_agents = null ) {
+	public function __construct( Options $options, ?AiReferrers $referrers = null, ?PageCacheExclusion $exclusion = null, ?AiUserAgents $user_agents = null, ?ProducerInputsStore $inputs = null ) {
 		$this->options     = $options;
 		$this->referrers   = $referrers ?? new AiReferrers();
 		$this->exclusion   = $exclusion;
 		$this->user_agents = $user_agents;
+		$this->inputs      = $inputs;
 	}
 
 	/**
@@ -268,6 +275,9 @@ final class VendorRanges {
 			if ( null !== $this->user_agents ) {
 				$this->user_agents->restamp( $now );
 			}
+			if ( null !== $this->inputs ) {
+				$this->inputs->restamp( $now );
+			}
 			return true;
 		}
 
@@ -292,12 +302,16 @@ final class VendorRanges {
 		if ( null !== $this->user_agents ) {
 			$this->user_agents->replace( $parsed['version'], $parsed['ai_user_agents'], $now );
 		}
+		if ( null !== $this->inputs ) {
+			$this->inputs->replace( $parsed['version'], $parsed['capture'], $parsed['limits'], $now );
+		}
 		return true;
 	}
 
 	/**
 	 * Whether the lists stored beside this one (the AI referrer list, and the
-	 * cache exclusion list and AI crawler registry when wired) are at ``$version``. A ``304`` can only
+	 * cache exclusion list, AI crawler registry and producer inputs when wired)
+	 * are at ``$version``. A ``304`` can only
 	 * keep a list current, never fill it, so until they are, no
 	 * ``If-None-Match`` is sent.
 	 *
@@ -306,7 +320,8 @@ final class VendorRanges {
 	private function companions_current( ?string $version ): bool {
 		return $this->referrers->version() === $version
 			&& ( null === $this->exclusion || $this->exclusion->version() === $version )
-			&& ( null === $this->user_agents || $this->user_agents->version() === $version );
+			&& ( null === $this->user_agents || $this->user_agents->version() === $version )
+			&& ( null === $this->inputs || $this->inputs->version() === $version );
 	}
 
 	/**
@@ -331,8 +346,11 @@ final class VendorRanges {
 	 * ``ai_user_agents`` is its ``aiUserAgents``, validated by
 	 * {@see AiUserAgents::parse()}: empty when the backend sends none.
 	 *
+	 * ``capture`` and ``limits`` are the raw members (null when absent),
+	 * validated by {@see ProducerInputsStore::replace()}.
+	 *
 	 * @param string $body Response body.
-	 * @return array{version:string, ranges:array<int, array{platform:string, start:string, end:string}>, ai_referrers:array{hosts:array<string, string>, utmSources:array<string, string>}, cache_exclusion:string[], ai_user_agents:array<int, array{name:string, fallbackGroup?:string}>}|null
+	 * @return array{version:string, ranges:array<int, array{platform:string, start:string, end:string}>, ai_referrers:array{hosts:array<string, string>, utmSources:array<string, string>}, cache_exclusion:string[], ai_user_agents:array<int, array{name:string, fallbackGroup?:string}>, capture:mixed, limits:mixed}|null
 	 */
 	public static function parse( string $body ): ?array {
 		$data = json_decode( $body, true );
@@ -368,6 +386,8 @@ final class VendorRanges {
 			'ai_referrers'    => AiReferrers::parse( $data['aiReferrers'] ?? null ),
 			'cache_exclusion' => PageCacheExclusion::parse( $data['cacheExclusionUserAgents'] ?? null ),
 			'ai_user_agents'  => AiUserAgents::parse( $data['aiUserAgents'] ?? null ),
+			'capture'         => $data['capture'] ?? null,
+			'limits'          => $data['limits'] ?? null,
 		);
 	}
 

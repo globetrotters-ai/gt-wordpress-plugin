@@ -166,9 +166,12 @@ final class Flusher {
 	private function flush_once(): bool {
 		$this->buffer->prune();
 
-		$claimed             = $this->buffer->claim( IngestTransport::MAX_EVENTS_PER_BATCH );
+		$inputs = ProducerInputs::current();
+		// One buffer feeds both lanes, so a batch claims no more than the tighter
+		// of the two caps: neither ``events`` nor ``siteEvents`` can exceed its own.
+		$claimed             = $this->buffer->claim( min( $inputs->limit( 'eventsPerBatch' ), $inputs->limit( 'siteEventsPerBatch' ) ) );
 		$store               = $this->page_view_store();
-		$views               = null === $store ? array() : $store->sealed( IngestTransport::MAX_PAGE_VIEWS_PER_BATCH );
+		$views               = null === $store ? array() : $store->sealed( $inputs->limit( 'pageViewsPerBatch' ) );
 		$this->found_nothing = array() === $claimed && array() === $views;
 		if ( $this->found_nothing ) {
 			$this->options->update_flush_state( array( 'last_flush_attempt' => time() ) );
@@ -256,13 +259,14 @@ final class Flusher {
 		if ( null === $store ) {
 			return;
 		}
-		$now = time();
+		$now    = time();
+		$inputs = ProducerInputs::current();
 		$store->prune(
-			gmdate( 'Y-m-d', $now - IngestTransport::MAX_PAGE_VIEW_AGE_DAYS * DAY_IN_SECONDS )
+			gmdate( 'Y-m-d', $now - $inputs->limit( 'pageViewAgeDays' ) * DAY_IN_SECONDS )
 		);
 		$store->seal(
 			gmdate( 'Y-m-d', $now ),
-			self::MAX_BATCHES_PER_RUN * IngestTransport::MAX_PAGE_VIEWS_PER_BATCH
+			self::MAX_BATCHES_PER_RUN * $inputs->limit( 'pageViewsPerBatch' )
 		);
 	}
 
@@ -353,7 +357,7 @@ final class Flusher {
 		// be silent data loss: the endpoint answers 202 to an empty body, this
 		// class would read that as acceptance and delete the rows it never sent.
 		return '' !== $json
-			&& strlen( $json ) <= IngestTransport::MAX_BODY_BYTES
+			&& strlen( $json ) <= ProducerInputs::current()->limit( 'bodyBytes' )
 			&& $this->transport->wire_size( $json ) <= $this->transport->wire_cap();
 	}
 
@@ -397,6 +401,7 @@ final class Flusher {
 		);
 
 		if ( array() !== $views ) {
+			$max_count             = ProducerInputs::current()->limit( 'pageViewCount' );
 			$envelope['pageViews'] = array();
 			foreach ( $views as $record ) {
 				// The stored bucket is the counter's key, ``browser@chatgpt`` for a
@@ -411,7 +416,7 @@ final class Flusher {
 					'platform' => $platform,
 					// Clamped rather than dropped: the backend refuses a record past
 					// its ceiling outright, and no real page gets near it.
-					'count'    => min( (int) $record['views'], IngestTransport::MAX_PAGE_VIEW_COUNT ),
+					'count'    => min( (int) $record['views'], $max_count ),
 				);
 			}
 		}

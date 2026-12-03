@@ -230,14 +230,16 @@ final class RequestSignature {
 	}
 
 	/**
-	 * Clip a member at {@see MAX_CHARS} characters.
+	 * Clip a member at the ``signatureChars`` limit ({@see MAX_CHARS} unless
+	 * synced).
 	 *
 	 * @param string $value Member value.
 	 */
 	private static function clip( string $value ): string {
-		if ( strlen( $value ) <= self::MAX_CHARS ) {
+		$max = ProducerInputs::current()->limit( 'signatureChars' );
+		if ( strlen( $value ) <= $max ) {
 			return $value;
 		}
-		return function_exists( 'mb_substr' ) ? mb_substr( $value, 0, self::MAX_CHARS, 'UTF-8' ) : substr( $value, 0, self::MAX_CHARS );
+		return function_exists( 'mb_substr' ) ? mb_substr( $value, 0, $max, 'UTF-8' ) : substr( $value, 0, $max );
 	}
 }

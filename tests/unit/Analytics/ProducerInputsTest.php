@@ -242,6 +242,32 @@ final class ProducerInputsTest extends TestCase {
 		$this->assertSame( ProducerInputs::compiled(), ProducerInputs::from_stored( 'garbage', $now ) );
 	}
 
+	/**
+	 * @dataProvider versionless_records
+	 * @param array<string, mixed> $record A record the sync did not write.
+	 */
+	public function test_a_record_without_its_version_is_unusable( array $record ): void {
+		$record += array(
+			'fetched_at' => time(),
+			'capture'    => array( 'siteBotPattern' => 'newagent' ),
+			'limits'     => array( 'bufferEvents' => 10 ),
+		);
+
+		$this->assertSame( ProducerInputs::compiled(), ProducerInputs::from_stored( $record, time() ) );
+	}
+
+	/**
+	 * @return array<string, array{0:array<string, mixed>}>
+	 */
+	public static function versionless_records(): array {
+		return array(
+			'missing'   => array( array() ),
+			'empty'     => array( array( 'version' => '' ) ),
+			'not text'  => array( array( 'version' => 42 ) ),
+			'an array'  => array( array( 'version' => array( 'v1' ) ) ),
+		);
+	}
+
 	public function test_a_fetch_time_in_the_future_is_unusable(): void {
 		$record = array(
 			'version' => 'v1',

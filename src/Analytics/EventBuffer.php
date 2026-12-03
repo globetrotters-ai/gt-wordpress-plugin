@@ -12,7 +12,8 @@ namespace Globetrotters\AiPresence\Analytics;
 /**
  * Appends events and keeps the buffer inside the contract's bounds.
  *
- * Bounded at 5000 events or 512KB, whichever comes first. On overflow the
+ * Bounded by the ``bufferEvents`` and ``bufferBytes`` limits ({@see ProducerInputs}:
+ * synced, else 5000 events and 512KB), whichever comes first. On overflow the
  * **oldest** events are dropped and counted: incompleteness has to be measured
  * rather than invisible, because a gap in the numbers is otherwise
  * indistinguishable from an absence of traffic. The count ships in the next
@@ -26,13 +27,17 @@ namespace Globetrotters\AiPresence\Analytics;
  *
  * Those same prunes double as the fill gauge. Once one finds the buffer past
  * {@see HIGH_WATER_PERCENT}, ``append()`` says so, and the caller can ask for a
- * flush ahead of the recurring 15-minute one. Without that the buffer's own
- * bound is the site's throughput ceiling — roughly 1,500 events per interval,
- * about 1.7 requests a second — and everything above it is dropped. The gauge
+ * flush ahead of the recurring one. Without that the buffer's own bound is the
+ * site's throughput ceiling — with the compiled limits roughly 1,500 events per
+ * 15-minute interval, about 1.7 requests a second — and everything above it is
+ * dropped. The gauge
  * costs nothing: the prune has already run the aggregate the answer comes from.
  */
 final class EventBuffer {
 
+	/**
+	 * The compiled floors of the ``bufferEvents`` and ``bufferBytes`` limits.
+	 */
 	public const MAX_EVENTS = 5000;
 	public const MAX_BYTES  = 524288;
 
@@ -46,7 +51,7 @@ final class EventBuffer {
 	 *
 	 * Low enough to leave headroom for the traffic that arrives while the
 	 * loopback is still in flight, high enough that an ordinary trickle of hits
-	 * never asks: a quiet site keeps flushing on the 15-minute schedule alone.
+	 * never asks: a quiet site keeps flushing on the recurring schedule alone.
 	 */
 	private const HIGH_WATER_PERCENT = 60;
 
@@ -98,20 +103,22 @@ final class EventBuffer {
 	 * Enforce both bounds, dropping oldest. Returns how many events were dropped.
 	 */
 	public function prune(): int {
-		$stats   = $this->store->stats();
-		$dropped = 0;
+		$stats      = $this->store->stats();
+		$dropped    = 0;
+		$max_events = ProducerInputs::current()->limit( 'bufferEvents' );
+		$max_bytes  = ProducerInputs::current()->limit( 'bufferBytes' );
 
-		if ( $stats['count'] > self::MAX_EVENTS ) {
-			$dropped += $this->store->delete_oldest( $stats['count'] - self::MAX_EVENTS );
+		if ( $stats['count'] > $max_events ) {
+			$dropped += $this->store->delete_oldest( $stats['count'] - $max_events );
 			$stats    = $this->store->stats();
 		}
 
 		for ( $pass = 0; $pass < self::TRIM_PASSES; $pass++ ) {
-			if ( $stats['bytes'] <= self::MAX_BYTES || $stats['count'] < 1 ) {
+			if ( $stats['bytes'] <= $max_bytes || $stats['count'] < 1 ) {
 				break;
 			}
 			$average  = max( 1, (int) ceil( $stats['bytes'] / $stats['count'] ) );
-			$excess   = $stats['bytes'] - self::MAX_BYTES;
+			$excess   = $stats['bytes'] - $max_bytes;
 			$remove   = min( $stats['count'], max( 1, (int) ceil( $excess / $average ) ) );
 			$dropped += $this->store->delete_oldest( $remove );
 			$stats    = $this->store->stats();
@@ -136,8 +143,9 @@ final class EventBuffer {
 	 * @param array{count:int, bytes:int} $stats Buffer stats.
 	 */
 	private static function is_over_high_water( array $stats ): bool {
-		return $stats['count'] * 100 >= self::MAX_EVENTS * self::HIGH_WATER_PERCENT
-			|| $stats['bytes'] * 100 >= self::MAX_BYTES * self::HIGH_WATER_PERCENT;
+		$inputs = ProducerInputs::current();
+		return $stats['count'] * 100 >= $inputs->limit( 'bufferEvents' ) * self::HIGH_WATER_PERCENT
+			|| $stats['bytes'] * 100 >= $inputs->limit( 'bufferBytes' ) * self::HIGH_WATER_PERCENT;
 	}
 
 	/**

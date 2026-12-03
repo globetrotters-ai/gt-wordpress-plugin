@@ -11,6 +11,7 @@ use Brain\Monkey\Functions;
 use Globetrotters\AiPresence\Analytics\AiReferrers;
 use Globetrotters\AiPresence\Analytics\PageViewCounter;
 use Globetrotters\AiPresence\Analytics\PageViewStore;
+use Globetrotters\AiPresence\Analytics\ProducerInputsStore;
 use Globetrotters\AiPresence\Analytics\RequestSignature;
 use Globetrotters\AiPresence\Analytics\Schema;
 use Globetrotters\AiPresence\Analytics\SiteCapture;
@@ -47,6 +48,12 @@ final class ConformanceVectorsTest extends TestCase {
 		parent::setUp();
 		$this->options = array( Schema::VERSION_OPTION => Schema::VERSION );
 		Functions\when( 'get_option' )->alias( fn( $name, $default = false ) => $this->options[ $name ] ?? $default );
+		Functions\when( 'update_option' )->alias(
+			function ( $name, $value ) {
+				$this->options[ $name ] = $value;
+				return true;
+			}
+		);
 		Functions\when( 'wp_parse_url' )->alias( fn( $url, $component = -1 ) => parse_url( $url, $component ) );
 		Functions\when( 'home_url' )->justReturn( self::HOME );
 		Functions\when( 'wp_using_ext_object_cache' )->justReturn( false );
@@ -80,10 +87,14 @@ final class ConformanceVectorsTest extends TestCase {
 	}
 
 	/**
+	 * Runs with ``captureGate.capture`` stored as a freshly synced ``capture``
+	 * member.
+	 *
 	 * @dataProvider capture_gate_cases
 	 * @param array<string, mixed> $c The case.
 	 */
 	public function test_capture_gate( array $c ): void {
+		$this->sync_capture( 'captureGate' );
 		$server = array(
 			'REQUEST_METHOD'  => $c['method'],
 			'REQUEST_URI'     => $c['requestPath'],
@@ -100,6 +111,26 @@ final class ConformanceVectorsTest extends TestCase {
 	 */
 	public static function capture_gate_cases(): array {
 		return ConformanceVectors::cases( 'captureGate' );
+	}
+
+	/**
+	 * Runs with ``pageViewBucket.capture`` stored as a freshly synced
+	 * ``capture`` member. The case's ``signed`` is a non-empty
+	 * ``Signature-Agent``.
+	 *
+	 * @dataProvider page_view_bucket_cases
+	 * @param array<string, mixed> $c The case.
+	 */
+	public function test_page_view_bucket( array $c ): void {
+		$this->sync_capture( 'pageViewBucket' );
+		$this->assertSame( $c['expected'], PageViewCounter::bucket( $c['userAgent'], $c['signed'] ? '"https://agent.example"' : '' ) );
+	}
+
+	/**
+	 * @return array<string, array{0:array<string, mixed>}>
+	 */
+	public static function page_view_bucket_cases(): array {
+		return ConformanceVectors::cases( 'pageViewBucket' );
 	}
 
 	/**
@@ -180,5 +211,14 @@ final class ConformanceVectorsTest extends TestCase {
 	 */
 	public static function robots_merge_cases(): array {
 		return ConformanceVectors::cases( 'robotsMerge' );
+	}
+
+	/**
+	 * Store a section's ``capture`` as the ranges sync would, fetched now.
+	 *
+	 * @param string $section Section name.
+	 */
+	private function sync_capture( string $section ): void {
+		( new ProducerInputsStore() )->replace( 'vectors', ConformanceVectors::section( $section )['capture'], null, time() );
 	}
 }

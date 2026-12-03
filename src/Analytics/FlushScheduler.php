@@ -16,7 +16,9 @@ use Globetrotters\AiPresence\Settings\Options;
  *
  * Deliberately independent of the artefact-refresh schedule: refresh cadence is
  * a content-freshness choice the customer makes (down to weekly), while the
- * flush interval is fixed by the contract at 15 minutes. Sharing a schedule
+ * flush interval is the contract's: 15 minutes compiled, or the synced
+ * ``flushIntervalSeconds`` ({@see ProducerInputs}), never under
+ * {@see MIN_INTERVAL_SECONDS}. Sharing a schedule
  * would let a weekly refresh cadence sit the buffer for days, past the backend's
  * 90-minute staleness window, where hits get re-stamped to arrival time and
  * land in the wrong buckets.
@@ -39,6 +41,12 @@ final class FlushScheduler implements FlushRequest {
 	public const SCHEDULE = 'gtaip_15min';
 
 	/**
+	 * Shortest flush interval taken from the synced ``flushIntervalSeconds``:
+	 * a bad value (``1``) must not turn every page view into a cron loopback.
+	 */
+	public const MIN_INTERVAL_SECONDS = 5 * MINUTE_IN_SECONDS;
+
+	/**
 	 * The one-off "drain now" event.
 	 *
 	 * A hook of its own rather than a second {@see HOOK} at an earlier time:
@@ -59,7 +67,7 @@ final class FlushScheduler implements FlushRequest {
 	}
 
 	/**
-	 * Register the cron callback and the 15-minute schedule.
+	 * Register the cron callback and the flush schedule.
 	 */
 	public function register(): void {
 		add_filter( 'cron_schedules', array( $this, 'add_schedules' ) ); // phpcs:ignore WordPress.WP.CronInterval.ChangeDetected
@@ -76,11 +84,21 @@ final class FlushScheduler implements FlushRequest {
 	public function add_schedules( array $schedules ): array {
 		if ( ! isset( $schedules[ self::SCHEDULE ] ) ) {
 			$schedules[ self::SCHEDULE ] = array(
-				'interval' => 15 * MINUTE_IN_SECONDS,
-				'display'  => __( 'Every 15 minutes (Globetrotters reporting)', 'globetrotters-ai-presence' ),
+				// WP-Cron reads it when it re-arms the event, so a change needs no
+				// reschedule.
+				'interval' => self::interval(),
+				'display'  => __( 'Globetrotters reporting flush', 'globetrotters-ai-presence' ),
 			);
 		}
 		return $schedules;
+	}
+
+	/**
+	 * The flush interval in seconds: the synced ``flushIntervalSeconds``, else
+	 * 15 minutes, never under {@see MIN_INTERVAL_SECONDS}.
+	 */
+	public static function interval(): int {
+		return max( self::MIN_INTERVAL_SECONDS, ProducerInputs::current()->limit( 'flushIntervalSeconds' ) );
 	}
 
 	/**

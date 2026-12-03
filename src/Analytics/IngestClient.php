@@ -100,7 +100,7 @@ final class IngestClient implements IngestTransport {
 	 * The backend cap that applies to the wire form this transport produces.
 	 */
 	public function wire_cap(): int {
-		return self::gzip_available() ? self::MAX_COMPRESSED_BODY_BYTES : self::MAX_BODY_BYTES;
+		return ProducerInputs::current()->limit( self::gzip_available() ? 'compressedBodyBytes' : 'bodyBytes' );
 	}
 
 	/**

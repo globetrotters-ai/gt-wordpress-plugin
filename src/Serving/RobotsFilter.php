@@ -80,7 +80,8 @@ final class RobotsFilter {
 	 * sync. It is **frozen** at the 26 names the registry held when the sync
 	 * shipped and is no longer updated per crawler.
 	 *
-	 * ``tests/fixtures/robots-ai-groups.txt`` pins it: the registry's own
+	 * The conformance vectors (``tests/fixtures/apex-conformance-vectors.json``,
+	 * case ``robotsMerge.no_robots_txt_ai_train``) pin it: the registry's own
 	 * rendering of these groups at that point, which
 	 * ``tests/unit/Serving/RobotsFilterTest`` compares byte for byte. Do not
 	 * edit either by hand.
@@ -274,7 +275,7 @@ final class RobotsFilter {
 	 * below is a sibling of the groups rather than a directive inside the final
 	 * one. With ``$ai_train`` and the full registry this is byte-for-byte the
 	 * backend registry's own rendering — see
-	 * ``tests/fixtures/robots-ai-groups.txt``.
+	 * ``robotsMerge.no_robots_txt_ai_train`` in ``tests/fixtures/apex-conformance-vectors.json``.
 	 *
 	 * @param bool     $ai_train Whether the signal declares ``ai-train=yes``.
 	 * @param string[] $agents   Agents to name, in order.

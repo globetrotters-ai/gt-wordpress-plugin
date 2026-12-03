@@ -212,7 +212,9 @@ final class SiteCapture {
 	/**
 	 * The request path as a site event carries it: no query or fragment,
 	 * leading slash, at most 512 bytes, trailing slash folded (``/`` stays).
-	 * Null for a URI that is not a plain rooted path.
+	 * Null for a URI that is not a plain rooted path, and for a path over 512
+	 * bytes: the backend drops one rather than count it under a clipped path
+	 * that names another page.
 	 *
 	 * @param string $uri Raw request URI.
 	 */
@@ -221,9 +223,8 @@ final class SiteCapture {
 		if ( null === $relative ) {
 			return null;
 		}
-		// Clipped rather than refused (a crawler URL is not ours to reject),
-		// then the page-view counter's rules: the contract's one normalisation.
-		return PageViewCounter::normalise_path( substr( '/' . $relative, 0, PageViewCounter::MAX_PATH_BYTES ) );
+		// The page-view counter's rules: the contract's one normalisation.
+		return PageViewCounter::normalise_path( '/' . $relative );
 	}
 
 	/**
@@ -233,7 +234,7 @@ final class SiteCapture {
 	 * @param string $path Normalised path.
 	 */
 	public static function is_excluded_path( string $path ): bool {
-		if ( 1 === preg_match( self::WP_INTERNAL, $path ) || 0 === strpos( $path, '/xmlrpc.php' ) || 0 === strpos( $path, '/.well-known/' ) ) {
+		if ( 1 === preg_match( self::WP_INTERNAL, $path ) || 0 === strpos( $path, '/xmlrpc.php' ) || '/.well-known' === $path || 0 === strpos( $path, '/.well-known/' ) ) {
 			return true;
 		}
 		if ( 0 === strpos( $path, '/_profiler' ) || 0 === strpos( $path, '/_wdt' ) ) {

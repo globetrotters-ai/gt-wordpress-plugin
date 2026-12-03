@@ -17,6 +17,15 @@ wp_tests() {
 	npx wp-env run tests-cli --env-cwd=wp-content/plugins/globetrotters-ai-presence "$@"
 }
 
+# Whether stdin matches, for the end of a pipeline: `… | has -E 'pattern'`.
+# Never `… | grep -q`: grep -q exits on its first match, the producer still
+# writing (tr, printf) then dies of SIGPIPE, and `set -o pipefail` reports the
+# pipeline as failed, so a header that is there reads as "missing". Without -q,
+# grep reads its whole input; the exit status is the same.
+has() {
+	grep "$@" >/dev/null
+}
+
 # Purge whichever page cache the antagonist enabled. The apex routes are immune
 # (the plugin sets DONOTCACHEPAGE in Router::emit), but the front page is a normal
 # cacheable page — and the antagonists can cache it *before* the bundle is seeded
@@ -134,7 +143,7 @@ for entry in "${PATHS[@]}"; do
 	path="${entry%%|*}"
 	headers="$(curl -sSI "$SITE/$path" || true)"
 	for want in "cache-control: *no-store" "surrogate-control: *no-store" "x-content-type-options: *nosniff" "access-control-allow-origin: \*"; do
-		if printf '%s' "$headers" | tr 'A-Z' 'a-z' | grep -Eq "$want"; then
+		if printf '%s' "$headers" | tr 'A-Z' 'a-z' | has -E "$want"; then
 			printf '  ✓ /%s %s\n' "$path" "${want%%:*}"
 		else
 			printf '  ✗ /%s missing %s\n' "$path" "${want%%:*}"
@@ -174,7 +183,7 @@ else
 fi
 key_headers="$(curl -sSI "$SITE/${INDEXNOW_KEY}.txt" || true)"
 for want in "cache-control: *no-store" "surrogate-control: *no-store" "x-content-type-options: *nosniff"; do
-	if printf '%s' "$key_headers" | tr 'A-Z' 'a-z' | grep -Eq "$want"; then
+	if printf '%s' "$key_headers" | tr 'A-Z' 'a-z' | has -E "$want"; then
 		printf '  ✓ %s\n' "${want%%:*}"
 	else
 		printf '  ✗ missing %s\n' "${want%%:*}"
@@ -184,7 +193,7 @@ done
 # CORS is granted to the artefacts so a browser-context agent client can read
 # them; the key is fetched server-side by a search engine and this is the apex of
 # a site we do not own, so the grant stays scoped to the paths that need it.
-if printf '%s' "$key_headers" | tr 'A-Z' 'a-z' | grep -Eq 'access-control-allow-origin'; then
+if printf '%s' "$key_headers" | tr 'A-Z' 'a-z' | has -E 'access-control-allow-origin'; then
 	echo "  ✗ key file must not carry Access-Control-Allow-Origin"
 	fail=1
 else
@@ -258,14 +267,14 @@ rm -f "$sitemap_body" "$own_sitemap"
 
 echo "== robots.txt AI block (coexistence) =="
 robots="$(curl -sS "$SITE/robots.txt" || true)"
-if printf '%s' "$robots" | grep -q 'GPTBot'; then
+if printf '%s' "$robots" | has 'GPTBot'; then
 	echo "  ✓ AI-bot block present"
 else
 	echo "  ✗ robots.txt missing the AI-bot block"
 	fail=1
 fi
 # Search and inference only: ai-train is the site owner's opt-in, never a default.
-if printf '%s' "$robots" | grep -q '^Content-Signal: search=yes, ai-input=yes$'; then
+if printf '%s' "$robots" | has '^Content-Signal: search=yes, ai-input=yes$'; then
 	echo "  ✓ Content-Signal present"
 else
 	echo "  ✗ robots.txt missing the Content-Signal directive (or signalling training by default)"
@@ -274,7 +283,7 @@ fi
 # WordPress's own wildcard group closes /wp-admin/. The named crawlers inherit
 # that; an "Allow: /" would release them from it (RFC 9309: a crawler obeys only
 # the group naming it).
-if printf '%s' "$robots" | grep -q '^Allow: /$'; then
+if printf '%s' "$robots" | has '^Allow: /$'; then
 	echo "  ✗ robots.txt hands a named crawler Allow: /, overriding the site's own rules"
 	fail=1
 else
@@ -289,7 +298,7 @@ else
 	fail=1
 fi
 # The Sitemap line names this host, and the URL it names answers.
-if printf '%s' "$robots" | grep -q "^Sitemap: $SITE/ai-sitemap.xml$"; then
+if printf '%s' "$robots" | has "^Sitemap: $SITE/ai-sitemap.xml$"; then
 	echo "  ✓ Sitemap: names this host's own sitemap"
 else
 	echo "  ✗ robots.txt Sitemap: does not name $SITE/ai-sitemap.xml"
@@ -299,7 +308,7 @@ fi
 
 # The ARD catalog is in the seeded bundle, so its root-relative pointer is
 # advertised — and answers, which the route loop above already proved.
-if printf '%s' "$robots" | grep -q '^Agentmap: /.well-known/ai-catalog.json$'; then
+if printf '%s' "$robots" | has '^Agentmap: /.well-known/ai-catalog.json$'; then
 	echo "  ✓ Agentmap: names the catalog this host serves"
 else
 	echo "  ✗ robots.txt missing Agentmap: /.well-known/ai-catalog.json"
@@ -399,21 +408,21 @@ echo "== Homepage Link header =="
 # Link header core already sends (rest_output_link_header) rather than replacing
 # it. Read off the same render as the JSON-LD check above.
 WANT_LINK='Link: </.well-known/api-catalog>; rel="api-catalog", </llms.txt>; rel="service-doc", </.well-known/mcp.json>; rel="mcp", </.well-known/agent-card.json>; rel="agent-card", </.well-known/ai-catalog.json>; rel="ai-catalog"'
-if tr -d '\r' < "$front_headers" | grep -qiF "$WANT_LINK"; then
+if tr -d '\r' < "$front_headers" | has -iF "$WANT_LINK"; then
 	echo "  ✓ homepage carries the agent discovery Link header"
 else
 	echo "  ✗ homepage missing: $WANT_LINK"
 	tr -d '\r' < "$front_headers" | grep -i '^link:' | sed 's/^/      /' || true
 	fail=1
 fi
-if tr -d '\r' < "$front_headers" | grep -qi '^link:.*rel="https://api.w.org/"'; then
+if tr -d '\r' < "$front_headers" | has -i '^link:.*rel="https://api.w.org/"'; then
 	echo "  ✓ core's own Link header survives beside it"
 else
 	echo "  ✗ core's api.w.org Link header was replaced"
 	fail=1
 fi
 inner_headers="$(curl -sS -o /dev/null -D - "$SITE/gtaip-smoke-inner-page/" || true)"
-if printf '%s' "$inner_headers" | tr -d '\r' | grep -qi '^link:.*rel="ai-catalog"'; then
+if printf '%s' "$inner_headers" | tr -d '\r' | has -i '^link:.*rel="ai-catalog"'; then
 	echo "  ✗ a non-homepage response carries the agent discovery Link header"
 	fail=1
 else
@@ -502,14 +511,14 @@ else
 	fail=1
 fi
 for want in "cache-control: *no-store" "surrogate-control: *no-store"; do
-	if tr 'A-Z' 'a-z' < "$on_hdrs" | grep -Eq "$want"; then
+	if tr 'A-Z' 'a-z' < "$on_hdrs" | has -E "$want"; then
 		printf '  ✓ %s\n' "${want%%:*}"
 	else
 		printf '  ✗ missing %s\n' "${want%%:*}"
 		fail=1
 	fi
 done
-if tr 'A-Z' 'a-z' < "$on_hdrs" | grep -q '^set-cookie:'; then
+if tr 'A-Z' 'a-z' < "$on_hdrs" | has '^set-cookie:'; then
 	echo "  ✗ the beacon response set a cookie"
 	fail=1
 else
@@ -547,7 +556,7 @@ fi
 wp_tests wp eval "delete_option('gtaip_ai_referrers');" >/dev/null 2>&1
 
 front_pv="$(curl -sS "$SITE/?smoke-pv=$RANDOM" || true)"
-if printf '%s' "$front_pv" | grep -q "sendBeacon('$PV_PATH'"; then
+if printf '%s' "$front_pv" | has "sendBeacon('$PV_PATH'"; then
 	echo "  ✓ the beacon script is on the front page"
 else
 	echo "  ✗ the beacon script is missing from the front page"

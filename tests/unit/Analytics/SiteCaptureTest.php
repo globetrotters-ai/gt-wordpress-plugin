@@ -277,8 +277,17 @@ final class SiteCaptureTest extends TestCase {
 		$this->assertNull( $this->only_event()->to_payload()['bytes'] );
 	}
 
-	public function test_a_long_path_is_clipped_to_512(): void {
-		$this->capture( self::request( self::GPTBOT, '/' . str_repeat( 'a', 700 ) ) );
+	public function test_the_well_known_directory_itself_is_not_a_page(): void {
+		$this->assertTrue( SiteCapture::is_excluded_path( '/.well-known' ) );
+		$this->assertTrue( SiteCapture::is_excluded_path( '/.well-known/security' ) );
+		$this->assertFalse( SiteCapture::is_excluded_path( '/.well-known-guide' ) );
+	}
+
+	public function test_a_path_over_512_bytes_is_dropped_not_clipped(): void {
+		$this->assertFalse( $this->capture( self::request( self::GPTBOT, '/' . str_repeat( 'a', 512 ) ) ) );
+		$this->assertSame( array(), $this->events->rows );
+
+		$this->assertTrue( $this->capture( self::request( self::GPTBOT, '/' . str_repeat( 'a', 511 ) ) ) );
 		$this->assertSame( 512, strlen( $this->only_event()->path() ) );
 	}
 

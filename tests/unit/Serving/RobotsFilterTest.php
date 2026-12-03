@@ -14,6 +14,7 @@ use Globetrotters\AiPresence\Serving\ContentTypes;
 use Globetrotters\AiPresence\Serving\RobotsFilter;
 use Globetrotters\AiPresence\Settings\Options;
 use Globetrotters\AiPresence\Settings\RobotsOptions;
+use Globetrotters\AiPresence\Tests\Support\ConformanceVectors;
 use Globetrotters\AiPresence\Tests\Support\WpOptions;
 use Globetrotters\AiPresence\Tests\TestCase;
 
@@ -50,8 +51,9 @@ final class RobotsFilterTest extends TestCase {
 	 *
 	 * The fixture is the backend registry's own rendering of the compiled floor
 	 * ({@see RobotsFilter::AI_BOTS}), byte for byte: the named-group half of the
-	 * robots.txt both lanes emit. It is frozen, like the floor itself (the live
-	 * registry syncs from the ranges document), and must never be hand-edited.
+	 * robots.txt both lanes emit, read from the backend's conformance vectors
+	 * (see {@see registry_groups_fixture()}). The vectors' registry must stay
+	 * the frozen floor for this to hold.
 	 *
 	 * Asserted as an exact whole-block equality rather than a containment, so an
 	 * extra group, a reordering or a stray directive fails just as loudly as a
@@ -555,12 +557,20 @@ final class RobotsFilterTest extends TestCase {
 	}
 
 	/**
-	 * The checked-in canonical named-group block.
+	 * The canonical named-group block: the backend registry's own rendering,
+	 * with ``ai-train=yes``, of the compiled floor.
+	 *
+	 * Read from the conformance vectors (``tests/fixtures/apex-conformance-vectors.json``,
+	 * case ``robotsMerge.no_robots_txt_ai_train``), which the Globetrotters
+	 * backend generates; refresh the file with a fresh copy of the backend's,
+	 * never by editing it. That case's expected value is
+	 * the marker line, then exactly these groups (the block ends with the
+	 * blank line a ``Sitemap:`` would follow).
 	 */
 	private static function registry_groups_fixture(): string {
-		$path = dirname( __DIR__, 2 ) . '/fixtures/robots-ai-groups.txt';
-		self::assertFileExists( $path );
-		return (string) file_get_contents( $path );
+		$expected = ConformanceVectors::find( 'robotsMerge', 'no_robots_txt_ai_train' )['expected'];
+		self::assertStringStartsWith( RobotsFilter::MARKER . "\n", $expected );
+		return substr( $expected, strlen( RobotsFilter::MARKER . "\n" ) ) . "\n";
 	}
 
 	/**

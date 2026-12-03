@@ -100,6 +100,10 @@ final class Options {
 		// content does not have.
 		'content_changed_at' => 0,
 		'last_error'         => '',
+		// The served set the last pull used, as JSON in the origin marker's
+		// ``served`` shape, or '' for the compiled tables. See
+		// {@see \Globetrotters\AiPresence\Serving\ServedSet}.
+		'served'             => '',
 	);
 
 	/**

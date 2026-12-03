@@ -34,6 +34,7 @@ use Globetrotters\AiPresence\Serving\LinkHeader;
 use Globetrotters\AiPresence\Serving\PageViewScript;
 use Globetrotters\AiPresence\Serving\RobotsFilter;
 use Globetrotters\AiPresence\Serving\Router;
+use Globetrotters\AiPresence\Serving\ServedSet;
 use Globetrotters\AiPresence\Settings\Options;
 use Globetrotters\AiPresence\Settings\SettingsPage;
 use Globetrotters\AiPresence\Sync\ArtefactSync;
@@ -103,6 +104,10 @@ final class Plugin {
 	 * Register all runtime hooks.
 	 */
 	public function boot(): void {
+		// The served set the last pull stored, read on first use only: most
+		// requests never ask what the apex serves.
+		$options = $this->options;
+		ServedSet::load_with( static fn(): string => (string) $options->state()['served'] );
 		( new Router( $this->cache, $this->options, $this->recorder, new PageViewCounter( $this->page_views, $this->referrers ) ) )->register();
 		( new HeadInjector( $this->cache ) )->register();
 		( new LinkHeader( $this->cache ) )->register();

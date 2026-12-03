@@ -13,6 +13,7 @@ use Globetrotters\AiPresence\Cache\ArtefactCache;
 use Globetrotters\AiPresence\Client\Fetcher;
 use Globetrotters\AiPresence\Serving\ContentTypes;
 use Globetrotters\AiPresence\Serving\IndexNowKey;
+use Globetrotters\AiPresence\Serving\ServedSet;
 use Globetrotters\AiPresence\Settings\Options;
 use stdClass;
 
@@ -93,10 +94,18 @@ final class ArtefactSync {
 			return $this->fail( array( self::insecure_url_message() ) );
 		}
 
+		// The marker first: its ``served`` member says which files to pull. A
+		// marker without one (or with one this plugin cannot read) leaves the
+		// compiled tables in charge, exactly as before the member existed.
+		$upstream         = $this->fetch_version_marker( $base_url );
+		$listed_by_marker = null !== $upstream && null !== $upstream['served'];
+		$listed           = $listed_by_marker ? $upstream['served'] : ServedSet::compiled();
+		$previous         = ServedSet::from_stored( (string) $this->options->state()['served'] ) ?? ServedSet::compiled();
+
 		$files  = array();
 		$errors = array();
 
-		foreach ( $this->required_paths() as $path ) {
+		foreach ( $listed->files() as $path => $type ) {
 			$result = $this->client->fetch( $base_url . '/' . $path );
 			if ( ! $result->is_ok() ) {
 				$errors[] = $this->describe_failure( $path, $result->is_transport_error() ? $result->error_message() : (string) $result->status() );
@@ -113,7 +122,7 @@ final class ArtefactSync {
 				);
 				continue;
 			}
-			$problem = self::unpublishable_json( $path, $result->body() );
+			$problem = self::unpublishable_json( $type, $result->body() );
 			if ( null !== $problem ) {
 				$errors[] = sprintf(
 					/* translators: 1: file path, 2: why the document was refused. */
@@ -145,8 +154,12 @@ final class ArtefactSync {
 			return $this->fail( array( __( 'Every artefact came back empty; keeping the last good bundle.', 'globetrotters-ai-presence' ) ) );
 		}
 
+		// Hashed over the listed files only, as the backend hashes its publish:
+		// a file kept below is not part of it.
 		$content_hash = $this->content_hash( $files );
-		$marker       = $this->resolve_version_marker( $base_url, $content_hash );
+		$kept         = $this->keep_until_gone( $base_url, $listed, $previous );
+		$served       = $listed->with_kept( $kept['types'], $previous );
+		$marker       = $upstream ?? $this->synthesize_version_marker( $content_hash );
 
 		// A pull is several blocking fetches. If the destination was cleared or
 		// changed meanwhile — a save in another request, which has already
@@ -177,11 +190,12 @@ final class ArtefactSync {
 			);
 		}
 
+		$files                                += $kept['bodies'];
 		$files[ ContentTypes::VERSION_MARKER ] = $marker['body'];
 
 		// Change detection keys off the stable content hash, not the version
 		// string: when Globetrotters serves no marker the version is synthesized
-		// from a timestamp (see resolve_version_marker) and would differ on every
+		// from a timestamp (see synthesize_version_marker) and would differ on every
 		// run, reporting a spurious "changed" even for byte-identical content.
 		$previous_hash = (string) $this->options->state()['content_hash'];
 
@@ -193,11 +207,15 @@ final class ArtefactSync {
 			return $this->fail( array( __( 'Failed to persist the refreshed artefacts; keeping the last good bundle.', 'globetrotters-ai-presence' ) ) );
 		}
 
-		// Re-derived on every successful pull, so a managed-hostname activation or
+		// Re-read on every successful pull, so a managed-hostname activation or
 		// detach propagates on the normal refresh cycle with no customer action.
-		// Derived regardless of profile: switching to ``subdomain_breadcrumb`` in
+		// Read regardless of profile: switching to ``subdomain_breadcrumb`` in
 		// Settings then takes effect immediately instead of waiting for a refresh.
-		$presence_origin = PresenceOrigin::resolve( $files['ai.json'] ?? '' );
+		// The marker's own ``presenceOrigin`` when it states one, else derived
+		// from ``ai.json`` as before the field existed.
+		$presence_origin = '' !== $marker['presence_origin']
+			? $marker['presence_origin']
+			: PresenceOrigin::resolve( $files['ai.json'] ?? '' );
 
 		$state = array(
 			'installed_version' => $marker['version'],
@@ -216,6 +234,9 @@ final class ArtefactSync {
 			'content_hash'      => $content_hash,
 			'last_refresh'      => time(),
 			'last_error'        => '',
+			// '' while the compiled tables are what was pulled and nothing was
+			// kept beyond them: the stored state then reads as before.
+			'served'            => $listed_by_marker || array() !== $kept['types'] ? $served->to_json() : '',
 		);
 
 		// Only stamped when the content actually moved. update_state() merges,
@@ -228,6 +249,7 @@ final class ArtefactSync {
 		}
 
 		$this->options->update_state( $state );
+		ServedSet::activate( $served );
 
 		return new SyncResult( true, $changed, $marker['version'], array() );
 	}
@@ -245,6 +267,7 @@ final class ArtefactSync {
 	public function forget(): void {
 		$this->cache->clear();
 		$this->options->reset_state();
+		ServedSet::activate( null );
 	}
 
 	/**
@@ -297,22 +320,49 @@ final class ArtefactSync {
 	}
 
 	/**
-	 * Required (non-marker) apex paths.
+	 * Files served under ``$previous`` that ``$listed`` no longer names: each
+	 * keeps serving until the origin answers 404 for it.
 	 *
-	 * @return string[]
+	 * A publish can leave a file out without the origin losing it (a failed
+	 * catalog build skips the ``.well-known`` triad for that publish), so the
+	 * origin marker contract never reads absence from ``files`` as a removal.
+	 * Each such file still cached is fetched again: a ``404`` drops it, a good
+	 * body replaces it, and anything else (a transport error, a ``5xx``, a
+	 * body that is too large or not the JSON it should be) keeps the cached
+	 * copy. None of it fails the pull, which only the listed files can do.
+	 *
+	 * @param string    $base_url Source base URL.
+	 * @param ServedSet $listed   The set this pull fetched.
+	 * @param ServedSet $previous The set the cache was served under.
+	 * @return array{bodies: array<string, string>, types: array<string, string>}
 	 */
-	private function required_paths(): array {
-		return array_values(
-			array_filter(
-				ContentTypes::paths(),
-				static fn( string $path ): bool => ContentTypes::VERSION_MARKER !== $path
-			)
+	private function keep_until_gone( string $base_url, ServedSet $listed, ServedSet $previous ): array {
+		$kept = array(
+			'bodies' => array(),
+			'types'  => array(),
 		);
+		foreach ( array_diff_key( $previous->files(), $listed->files() ) as $path => $type ) {
+			$cached = $this->cache->get( (string) $path );
+			if ( null === $cached ) {
+				continue;
+			}
+			$result = $this->client->fetch( $base_url . '/' . $path );
+			if ( ! $result->is_transport_error() && 404 === $result->status() ) {
+				continue;
+			}
+			$fresh = $result->is_ok()
+				&& strlen( $result->body() ) <= Fetcher::MAX_BODY_BYTES
+				&& null === self::unpublishable_json( $type, $result->body() );
+
+			$kept['bodies'][ $path ] = $fresh ? $result->body() : $cached;
+			$kept['types'][ $path ]  = $type;
+		}
+		return $kept;
 	}
 
 	/**
-	 * Resolve the drift marker: use Globetrotters' copy when it serves one,
-	 * otherwise synthesize one from the freshly hashed content.
+	 * The version marker Globetrotters serves, or null when it serves none
+	 * usable (the pull then synthesizes one).
 	 *
 	 * ``indexnow_key`` is this environment's IndexNow key when the marker
 	 * carries one. It rides on the marker rather than being a fetched artefact
@@ -320,29 +370,42 @@ final class ArtefactSync {
 	 * fail the whole sync there (see ``run()``), and a bundle *file* would have
 	 * to be excluded from ``content_hash`` in three byte-matched
 	 * implementations. The marker is already both synced and outside the hash.
+	 * ``presence_origin`` and ``served`` are its two optional members of the
+	 * origin marker contract, '' and null when absent or unusable.
 	 *
-	 * @param string $base_url     Source base URL.
-	 * @param string $content_hash Hash over the required files.
-	 * @return array{body: string, version: string, indexnow_key: string}
+	 * @param string $base_url Source base URL.
+	 * @return array{body: string, version: string, indexnow_key: string, presence_origin: string, served: ?ServedSet}|null
 	 */
-	private function resolve_version_marker( string $base_url, string $content_hash ): array {
+	private function fetch_version_marker( string $base_url ): ?array {
 		$result = $this->client->fetch( $base_url . '/' . ContentTypes::VERSION_MARKER );
 		// Ignore an oversize (transport-truncated) marker and synthesize instead,
-		// mirroring the required-files size guard in run().
-		if ( $result->is_ok() && strlen( $result->body() ) <= Fetcher::MAX_BODY_BYTES ) {
-			$decoded = json_decode( $result->body(), true );
-			if ( is_array( $decoded ) && isset( $decoded['version'] ) ) {
-				return array(
-					'body'         => $result->body(),
-					'version'      => (string) $decoded['version'],
-					// Untrusted like every other byte from this origin, and the
-					// value decides which path the router answers: anything
-					// outside IndexNow's own key grammar reads as no key at all.
-					'indexnow_key' => IndexNowKey::sanitize( $decoded['indexnowKey'] ?? '' ),
-				);
-			}
+		// mirroring the required-files size guard in pull().
+		if ( ! $result->is_ok() || strlen( $result->body() ) > Fetcher::MAX_BODY_BYTES ) {
+			return null;
 		}
+		$decoded = json_decode( $result->body(), true );
+		if ( ! is_array( $decoded ) || ! isset( $decoded['version'] ) ) {
+			return null;
+		}
+		return array(
+			'body'            => $result->body(),
+			'version'         => (string) $decoded['version'],
+			// Untrusted like every other byte from this origin, and the value
+			// decides which path the router answers: anything outside
+			// IndexNow's own key grammar reads as no key at all.
+			'indexnow_key'    => IndexNowKey::sanitize( $decoded['indexnowKey'] ?? '' ),
+			'presence_origin' => PresenceOrigin::from_marker( $decoded['presenceOrigin'] ?? null ),
+			'served'          => ServedSet::from_marker( $result->body() ),
+		);
+	}
 
+	/**
+	 * A marker for an origin that serves none, from the freshly hashed content.
+	 *
+	 * @param string $content_hash Hash over the listed files.
+	 * @return array{body: string, version: string, indexnow_key: string, presence_origin: string, served: null}
+	 */
+	private function synthesize_version_marker( string $content_hash ): array {
 		$version = gmdate( 'Y-m-d-His' );
 		$body    = (string) wp_json_encode(
 			array(
@@ -356,11 +419,13 @@ final class ArtefactSync {
 		);
 
 		return array(
-			'body'         => $body,
-			'version'      => $version,
+			'body'            => $body,
+			'version'         => $version,
 			// A synthesized marker is what an origin serving no marker produces,
-			// so there is nothing to learn a key from.
-			'indexnow_key' => '',
+			// so there is nothing to learn a key, an origin or a set from.
+			'indexnow_key'    => '',
+			'presence_origin' => '',
+			'served'          => null,
 		);
 	}
 
@@ -379,11 +444,10 @@ final class ArtefactSync {
 	 * Markdown with no grammar to hold them to, and pass through untouched.
 	 * Mirrors the Symfony bundle's ``ArtefactSync::unpublishableJson``.
 	 *
-	 * @param string $path Apex-relative path.
+	 * @param string $type Content-Type the file is served with.
 	 * @param string $body Fetched body.
 	 */
-	private static function unpublishable_json( string $path, string $body ): ?string {
-		$type       = (string) ContentTypes::for_path( $path );
+	private static function unpublishable_json( string $type, string $body ): ?string {
 		$is_json_ld = 0 === strpos( $type, 'application/ld+json' );
 		if ( ! $is_json_ld && 0 !== strpos( $type, 'application/json' ) ) {
 			return null;

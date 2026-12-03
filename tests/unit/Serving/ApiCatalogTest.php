@@ -11,6 +11,7 @@ use Brain\Monkey\Functions;
 use Globetrotters\AiPresence\Cache\ArtefactCache;
 use Globetrotters\AiPresence\Serving\ApiCatalog;
 use Globetrotters\AiPresence\Serving\ContentTypes;
+use Globetrotters\AiPresence\Serving\ServedSet;
 use Globetrotters\AiPresence\Tests\Support\WpOptions;
 use Globetrotters\AiPresence\Tests\TestCase;
 
@@ -231,6 +232,36 @@ final class ApiCatalogTest extends TestCase {
 	 */
 	public function test_the_catalog_is_not_a_content_types_entry(): void {
 		$this->assertFalse( ContentTypes::has( ApiCatalog::PATH ) );
+	}
+
+	/**
+	 * The marker's ``catalogRels`` replace the compiled ones, still listed only
+	 * while their target is cached.
+	 */
+	public function test_the_entries_follow_the_served_set(): void {
+		ServedSet::activate( ServedSet::from_marker( ServedSetTest::marker( ServedSetTest::served() ) ) );
+		$this->cache_files(
+			array(
+				'.well-known/new.json' => '{}',
+				'.well-known/mcp.json' => '{}',
+			)
+		);
+		Functions\when( 'home_url' )->justReturn( 'https://www.riviera-guide.example/' );
+
+		$this->assertSame(
+			array(
+				'anchor'       => 'https://www.riviera-guide.example/',
+				'service-desc' => array(
+					array(
+						'href' => 'https://www.riviera-guide.example/.well-known/new.json',
+						'type' => 'application/json',
+					),
+				),
+			),
+			$this->decode( ApiCatalog::render( 'https://www.riviera-guide.example', new ArtefactCache() ) )['linkset'][0]
+		);
+		$this->assertTrue( ApiCatalog::is_served_with( array( '.well-known/new.json' ) ) );
+		$this->assertFalse( ApiCatalog::is_served_with( array( '.well-known/mcp.json' ) ) );
 	}
 
 	/**

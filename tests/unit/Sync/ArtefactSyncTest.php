@@ -12,12 +12,14 @@ use Globetrotters\AiPresence\Cache\ArtefactCache;
 use Globetrotters\AiPresence\Client\Fetcher;
 use Globetrotters\AiPresence\Client\FetchResult;
 use Globetrotters\AiPresence\Serving\ContentTypes;
+use Globetrotters\AiPresence\Serving\ServedSet;
 use Globetrotters\AiPresence\Settings\Options;
 use Globetrotters\AiPresence\Sync\ArtefactSync;
 use Globetrotters\AiPresence\Tests\Support\FakeFetcher;
 use Globetrotters\AiPresence\Tests\Support\FakeRefreshLock;
 use Globetrotters\AiPresence\Tests\Support\WpOptions;
 use Globetrotters\AiPresence\Tests\TestCase;
+use Globetrotters\AiPresence\Tests\Unit\Serving\ServedSetTest;
 
 /**
  * @covers \Globetrotters\AiPresence\Sync\ArtefactSync
@@ -826,6 +828,217 @@ final class ArtefactSyncTest extends TestCase {
 				)
 			)
 		);
+	}
+
+	/**
+	 * A marker with both optional members: the listed files are pulled, a file
+	 * the compiled tables do not know is served, and the stated origin wins
+	 * over the ``ai.json`` derivation.
+	 */
+	public function test_a_marker_with_presence_origin_and_served_drives_the_pull(): void {
+		$fetcher = $this->all_good_fetcher();
+		$fetcher->on( '/.well-known/new.json', FetchResult::http( 200, '{"new":true}' ) );
+		$fetcher->on( '/' . ContentTypes::VERSION_MARKER, $this->served_marker( ServedSetTest::served(), 'https://acme.globetrotters.ai' ) );
+
+		$result = ( new ArtefactSync( $fetcher, $this->cache, $this->options ) )->run();
+
+		$this->assertTrue( $result->is_success(), implode( '; ', $result->errors() ) );
+		$base = 'https://acme.globetrotters.ai/';
+		$this->assertSame(
+			array( $base . ContentTypes::VERSION_MARKER, $base . 'llms.txt', $base . 'ai.json', $base . '.well-known/new.json', $base . 'AGENTS.md' ),
+			$fetcher->requested,
+			'only the listed files, in served order, after the marker'
+		);
+		$this->assertSame(
+			array( 'llms.txt', 'ai.json', '.well-known/new.json', 'AGENTS.md', ContentTypes::VERSION_MARKER ),
+			array_keys( $this->cache->files() )
+		);
+		$state = $this->options->state();
+		$this->assertSame( 'https://acme.globetrotters.ai', $state['presence_origin'] );
+		$this->assertNotSame( '', $state['served'] );
+		// The same request serves the new set at once; the next one reads it back.
+		$this->assertTrue( ContentTypes::has( '.well-known/new.json' ) );
+		ServedSet::load_with( fn(): string => (string) ( new Options() )->state()['served'] );
+		$this->assertSame( 'application/json; charset=utf-8', ContentTypes::for_path( '.well-known/new.json' ) );
+		$this->assertFalse( ContentTypes::has( 'schema.json' ) );
+	}
+
+	/**
+	 * A marker from before the members existed: the compiled set is pulled,
+	 * the origin is derived from ``ai.json``, and nothing is stored.
+	 */
+	public function test_a_marker_without_the_new_members_behaves_as_before(): void {
+		$fetcher = $this->all_good_fetcher();
+		$fetcher->on( '/' . ContentTypes::VERSION_MARKER, FetchResult::http( 200, '{"version":"2026-06-01-120000","contentHash":"abc"}' ) );
+
+		$result = ( new ArtefactSync( $fetcher, $this->cache, $this->options ) )->run();
+
+		$this->assertTrue( $result->is_success() );
+		$this->assertSame( array_keys( ContentTypes::MAP ), array_keys( $this->cache->files() ) );
+		$state = $this->options->state();
+		$this->assertSame( 'https://ai.visit-acme.example', $state['presence_origin'] );
+		$this->assertSame( '', $state['served'] );
+		$this->assertEquals( ServedSet::compiled(), ServedSet::current() );
+	}
+
+	/**
+	 * @dataProvider unusable_presence_origin_provider
+	 * @param mixed $origin A ``presenceOrigin`` that is not ``scheme://host[:port]`` in lower case.
+	 */
+	public function test_an_unusable_presence_origin_falls_back_to_ai_json( $origin ): void {
+		$fetcher = $this->all_good_fetcher();
+		$fetcher->on( '/' . ContentTypes::VERSION_MARKER, $this->served_marker( null, $origin ) );
+
+		( new ArtefactSync( $fetcher, $this->cache, $this->options ) )->run();
+
+		$this->assertSame( 'https://ai.visit-acme.example', $this->options->state()['presence_origin'] );
+	}
+
+	/**
+	 * @return array<string, array{0:mixed}>
+	 */
+	public static function unusable_presence_origin_provider(): array {
+		return array(
+			'upper case'  => array( 'https://AI.Acme.example' ),
+			'with a path' => array( 'https://ai.acme.example/' ),
+			'javascript'  => array( 'javascript:alert(1)' ),
+			'ftp'         => array( 'ftp://ai.acme.example' ),
+			'a number'    => array( 42 ),
+		);
+	}
+
+	/**
+	 * A ``served`` of the wrong shape is ignored whole: the compiled set is
+	 * required, so a compiled file missing upstream still fails the pull.
+	 */
+	public function test_a_malformed_served_keeps_the_compiled_tables(): void {
+		$served                  = ServedSetTest::served();
+		$served['schemaVersion'] = 2;
+		$fetcher                 = $this->all_good_fetcher();
+		$fetcher->on( '/' . ContentTypes::VERSION_MARKER, $this->served_marker( $served ) );
+
+		$result = ( new ArtefactSync( $fetcher, $this->cache, $this->options ) )->run();
+
+		$this->assertTrue( $result->is_success() );
+		$this->assertSame( array_keys( ContentTypes::MAP ), array_keys( $this->cache->files() ) );
+		$this->assertNotContains( 'https://acme.globetrotters.ai/.well-known/new.json', $fetcher->requested );
+		$this->assertSame( '', $this->options->state()['served'] );
+
+		$fetcher->on( '/schema.json', FetchResult::http( 404, '' ) );
+		$this->assertFalse( ( new ArtefactSync( $fetcher, $this->cache, $this->options ) )->run()->is_success() );
+	}
+
+	/**
+	 * A path the marker may not claim is never fetched nor served; the rest of
+	 * the set is.
+	 */
+	public function test_a_rejected_path_is_neither_fetched_nor_served(): void {
+		$served                              = ServedSetTest::served();
+		$served['files']['wp-admin/x.json']  = 'application/json';
+		$fetcher                             = $this->all_good_fetcher();
+		$fetcher->on( '/.well-known/new.json', FetchResult::http( 200, '{}' ) );
+		$fetcher->on( '/' . ContentTypes::VERSION_MARKER, $this->served_marker( $served ) );
+
+		$result = ( new ArtefactSync( $fetcher, $this->cache, $this->options ) )->run();
+
+		$this->assertTrue( $result->is_success() );
+		$this->assertNotContains( 'https://acme.globetrotters.ai/wp-admin/x.json', $fetcher->requested );
+		$this->assertNull( $this->cache->get( 'wp-admin/x.json' ) );
+		$this->assertFalse( ContentTypes::has( 'wp-admin/x.json' ) );
+		$this->assertTrue( ContentTypes::has( '.well-known/new.json' ) );
+	}
+
+	/**
+	 * Absence from ``files`` is never a removal on its own: a cached file the
+	 * marker stops listing keeps serving until the origin answers 404 for it.
+	 */
+	public function test_an_unlisted_cached_file_is_kept_until_the_origin_answers_404(): void {
+		// A first pull on the compiled set caches schema.json, mcp.json and the rest.
+		$this->assertTrue( ( new ArtefactSync( $this->all_good_fetcher(), $this->cache, $this->options ) )->run()->is_success() );
+
+		// The next marker lists four files. schema.json still answers 200 with a
+		// new body, mcp.json fails with a 500, agent.json is gone (404).
+		$fetcher = $this->all_good_fetcher();
+		$fetcher->on( '/.well-known/new.json', FetchResult::http( 200, '{"new":true}' ) );
+		$fetcher->on( '/schema.json', FetchResult::http( 200, '{"@type":"City"}' ) );
+		$fetcher->on( '/.well-known/mcp.json', FetchResult::http( 500, '' ) );
+		$fetcher->on( '/agent.json', FetchResult::http( 404, '' ) );
+		$fetcher->on( '/' . ContentTypes::VERSION_MARKER, $this->served_marker( ServedSetTest::served() ) );
+
+		$result = ( new ArtefactSync( $fetcher, $this->cache, $this->options ) )->run();
+
+		$this->assertTrue( $result->is_success(), implode( '; ', $result->errors() ) );
+		$this->assertSame( '{"@type":"City"}', $this->cache->get( 'schema.json' ), 'a 200 refreshes a kept file' );
+		$this->assertSame( '{"mcp":true}', $this->cache->get( '.well-known/mcp.json' ), 'a 5xx keeps the cached copy' );
+		$this->assertNull( $this->cache->get( 'agent.json' ), 'a 404 drops it' );
+		$this->assertTrue( ContentTypes::has( 'schema.json' ) );
+		$this->assertTrue( ContentTypes::has( '.well-known/mcp.json' ) );
+		$this->assertFalse( ContentTypes::has( 'agent.json' ) );
+		// A kept file keeps its Content-Type and its alias.
+		$this->assertSame( 'application/ld+json; charset=utf-8', ContentTypes::for_path( 'schema.json' ) );
+		$this->assertSame( '.well-known/agent-skills/index.json', ContentTypes::resolve( '.well-known/agent-skills/' ) );
+
+		// The kept set survives into the next pull, which still re-checks it:
+		// once the origin answers 404, the file goes.
+		$fetcher->on( '/schema.json', FetchResult::http( 404, '' ) );
+		$fetcher->requested = array();
+		ServedSet::activate( null );
+
+		$this->assertTrue( ( new ArtefactSync( $fetcher, $this->cache, $this->options ) )->run()->is_success() );
+		$this->assertContains( 'https://acme.globetrotters.ai/.well-known/mcp.json', $fetcher->requested );
+		$this->assertNull( $this->cache->get( 'schema.json' ) );
+		$this->assertSame( '{"mcp":true}', $this->cache->get( '.well-known/mcp.json' ) );
+		$this->assertNotContains( 'https://acme.globetrotters.ai/agent.json', $fetcher->requested, 'a dropped file is not fetched again' );
+	}
+
+	/**
+	 * A file never cached and not listed is not fetched: keep-until-404 only
+	 * keeps what the cache already holds.
+	 */
+	public function test_an_unlisted_file_never_cached_is_not_fetched(): void {
+		$fetcher = $this->all_good_fetcher();
+		$fetcher->on( '/.well-known/new.json', FetchResult::http( 200, '{}' ) );
+		$fetcher->on( '/' . ContentTypes::VERSION_MARKER, $this->served_marker( ServedSetTest::served() ) );
+
+		( new ArtefactSync( $fetcher, $this->cache, $this->options ) )->run();
+
+		$this->assertNotContains( 'https://acme.globetrotters.ai/schema.json', $fetcher->requested );
+	}
+
+	/**
+	 * A listed file failing still fails the whole pull, and the stored set is
+	 * the previous one.
+	 */
+	public function test_a_listed_file_failing_keeps_the_last_good_bundle_and_set(): void {
+		$fetcher = $this->all_good_fetcher();
+		$fetcher->on( '/' . ContentTypes::VERSION_MARKER, $this->served_marker( ServedSetTest::served() ) );
+
+		$result = ( new ArtefactSync( $fetcher, $this->cache, $this->options ) )->run();
+
+		$this->assertFalse( $result->is_success(), '.well-known/new.json 404s' );
+		$this->assertSame( '', $this->options->state()['served'] );
+		$this->assertEquals( ServedSet::compiled(), ServedSet::current() );
+	}
+
+	/**
+	 * A version marker carrying ``served`` and ``presenceOrigin``.
+	 *
+	 * @param mixed $served The ``served`` member, or null to leave it out.
+	 * @param mixed $origin The ``presenceOrigin`` member, or null to leave it out.
+	 */
+	private function served_marker( $served, $origin = null ): FetchResult {
+		$marker = array(
+			'generator'   => 'globetrotters-apex-origin',
+			'version'     => '2026-12-03-120000',
+			'contentHash' => 'abc',
+		);
+		if ( null !== $origin ) {
+			$marker['presenceOrigin'] = $origin;
+		}
+		if ( null !== $served ) {
+			$marker['served'] = $served;
+		}
+		return FetchResult::http( 200, (string) json_encode( $marker ) );
 	}
 
 	/**

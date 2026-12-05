@@ -2,7 +2,7 @@
 # All tooling goes through Composer (org convention: Make targets, not raw tools).
 
 .DEFAULT_GOAL := help
-.PHONY: help install lint lint-fix test test-integration plugin-check check dist release clean
+.PHONY: help install lint lint-fix test test-integration plugin-check check sync-vectors dist release clean
 
 # Directory the update channel at https://globetrotters.ai/wp-plugin is deployed
 # from: `make release` stages the versioned zip + update.json into it. No
@@ -41,6 +41,9 @@ plugin-check: dist ## Run WordPress Plugin Check on the built ZIP tree — the W
 	npm run env:start && npx wp-env run cli wp plugin check /var/www/html/wp-content/plugins/globetrotters-ai-presence/build/globetrotters-ai-presence; rc=$$?; npm run env:stop; exit $$rc
 
 check: lint test ## Run lint + unit tests (integration/plugin-check need Docker; run them separately).
+
+sync-vectors: ## Copy the backend's conformance vectors from a sibling gt-backend (ARGS="--backend <path> --allow-stale").
+	bash bin/sync-conformance-vectors.sh $(ARGS)
 
 dist: ## Build a distributable plugin ZIP into build/.
 	@rm -rf build && mkdir -p build/globetrotters-ai-presence

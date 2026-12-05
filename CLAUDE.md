@@ -10,6 +10,7 @@ make lint              # PHPCS: WPCS + PHP 7.4 compatibility
 make lint-fix          # phpcbf, auto-fix what it can
 make test              # PHPUnit unit suite (Brain\Monkey, no WordPress booted)
 make check             # lint + test, the gate before pushing
+make sync-vectors      # re-vendor the backend's conformance vectors from a sibling gt-backend
 make dist              # build/globetrotters-ai-presence.zip, .distignore applied
 make release           # versioned zip + update.json staged into RELEASE_DIR (maintainers)
 ```
@@ -70,7 +71,7 @@ The robots.txt block, install profiles and breadcrumb, the served-file set and a
 
 ### The AI crawler registry
 
-`aiUserAgents` (ingest contract § "AI user-agent registry (v6)") is the list of AI crawlers robots.txt names, in emission order: `[{name, fallbackGroup?}]`, where `fallbackGroup` names the agent whose group this one reads when the site names none of its own (`Applebot` → `Googlebot`). `RobotsFilter` uses it when it is stored, at most 14 days old and non-empty after validation, so a new crawler reaches every reporting install with no plugin release. Otherwise it uses the compiled `RobotsFilter::AI_BOTS` + `FALLBACK_GROUPS`: an offline floor **frozen** at 26 names, no longer updated per crawler, and pinned byte for byte by the backend's conformance vectors (`tests/fixtures/apex-conformance-vectors.json`, case `robotsMerge.no_robots_txt_ai_train`) (never hand-edit it; refresh it by copying the backend's file). With no list, a stale one or an unusable one, robots.txt is byte-identical to the floor's output.
+`aiUserAgents` (ingest contract § "AI user-agent registry (v6)") is the list of AI crawlers robots.txt names, in emission order: `[{name, fallbackGroup?}]`, where `fallbackGroup` names the agent whose group this one reads when the site names none of its own (`Applebot` → `Googlebot`). `RobotsFilter` uses it when it is stored, at most 14 days old and non-empty after validation, so a new crawler reaches every reporting install with no plugin release. Otherwise it uses the compiled `RobotsFilter::AI_BOTS` + `FALLBACK_GROUPS`: an offline floor **frozen** at 26 names, no longer updated per crawler, and pinned byte for byte by the backend's conformance vectors (`tests/fixtures/apex-conformance-vectors.json`, case `robotsMerge.no_robots_txt_ai_train`) (never hand-edit it; refresh it with `make sync-vectors`, which copies the backend's file from a sibling gt-backend checkout). With no list, a stale one or an unusable one, robots.txt is byte-identical to the floor's output.
 
 Validation (`AiUserAgents::parse()`, applied when stored and again when read, since `wp option update` bypasses the sync): not a JSON list, or more than 64 entries, reads as empty; an entry is kept only when `name`, and `fallbackGroup` if present, match the product-token grammar `^[A-Za-z_-]+$` — an invalid entry is skipped, never repaired. A synced list carries its own fallbacks; the compiled map is not consulted for it. Installs without reporting configured never sync and always use the floor. The Symfony bundle applies the same rules; keep the two in step.
 

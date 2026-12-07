@@ -244,8 +244,10 @@ reach a Globetrotters edge — so without this lane an apex install looks like i
 gets no agent traffic at all. Studio issues an **endpoint** and a **token**
 together on the apex install screen (`AI Presence → Content → Apex install`, the
 token shown exactly once); both go into `wp-admin` → **Settings → AI Presence**.
-Capture and flushing are both gated on the pair being present ([`Options::is_reporting_configured()`](src/Settings/Options.php)) —
-an install that will never report pays nothing per served request.
+An empty endpoint reads as the production one ([`Options::DEFAULT_INGEST_ENDPOINT`](src/Settings/Options.php)),
+so the token alone is enough; a saved endpoint (staging) wins. Capture and
+flushing are both gated on the pair being present ([`Options::is_reporting_configured()`](src/Settings/Options.php)) —
+an install with no token pays nothing per served request.
 
 Scriptable equivalent:
 
@@ -262,7 +264,7 @@ npx wp-env run cli wp option update gtaip_settings --format=json '{
 
 The endpoint must be `https://`: it receives the token and every captured client
 IP, so a cleartext one is refused on save and reads as unconfigured if written by
-hand.
+hand (it does not fall back to the default).
 
 The website URL must be `https://` too: what is pulled from it is published at
 this site's apex. A cleartext or scheme-less one is refused on save, and if

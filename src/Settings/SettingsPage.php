@@ -679,7 +679,7 @@ final class SettingsPage {
 
 				<h3><?php esc_html_e( 'Reporting credentials', 'globetrotters-ai-presence' ); ?></h3>
 				<p class="description" style="max-width:640px">
-					<?php esc_html_e( 'Requests to the AI discovery files land on this site and never reach Globetrotters, so nothing shows up in your analytics until this plugin reports them. In Studio, open Content for AI, then the Apex install panel, and use "Issue ingest token" on the "Report agent traffic from your server" step — the token is shown exactly once. Paste it here, with the endpoint URL shown alongside it.', 'globetrotters-ai-presence' ); ?>
+					<?php esc_html_e( 'Requests to the AI discovery files land on this site and never reach Globetrotters, so nothing shows up in your analytics until this plugin reports them. In Studio, open Content for AI, then the Apex install panel, and use "Issue ingest token" on the "Report agent traffic from your server" step — the token is shown exactly once. Paste it here.', 'globetrotters-ai-presence' ); ?>
 				</p>
 				<input type="hidden" name="<?php echo esc_attr( Options::SETTINGS ); ?>[reporting_section]" value="1" />
 				<table class="form-table" role="presentation">
@@ -690,8 +690,8 @@ final class SettingsPage {
 						<td>
 							<input name="<?php echo esc_attr( Options::SETTINGS ); ?>[ingest_endpoint]" id="gtaip_ingest_endpoint" type="url"
 								class="regular-text" value="<?php echo esc_attr( (string) $settings['ingest_endpoint'] ); ?>"
-								placeholder="https://api.globetrotters.ai/presence/analytics/server-log" />
-							<p class="description"><?php esc_html_e( 'Studio shows this next to the token when you issue it.', 'globetrotters-ai-presence' ); ?></p>
+								placeholder="<?php echo esc_attr( Options::DEFAULT_INGEST_ENDPOINT ); ?>" />
+							<p class="description"><?php esc_html_e( 'Leave empty to use the default shown.', 'globetrotters-ai-presence' ); ?></p>
 						</td>
 					</tr>
 					<tr>
@@ -761,7 +761,7 @@ final class SettingsPage {
 							<?php $this->render_page_cache_exclusion_status(); ?>
 							<?php if ( ! $this->options->is_reporting_configured() ) : ?>
 								<p class="description" style="max-width:640px">
-									<?php esc_html_e( 'Takes effect once the ingest endpoint and token above are saved.', 'globetrotters-ai-presence' ); ?>
+									<?php esc_html_e( 'Takes effect once the ingest token above is saved.', 'globetrotters-ai-presence' ); ?>
 								</p>
 							<?php endif; ?>
 						</td>
@@ -779,7 +779,7 @@ final class SettingsPage {
 							</p>
 							<?php if ( ! $this->options->is_reporting_configured() ) : ?>
 								<p class="description" style="max-width:640px">
-									<?php esc_html_e( 'Takes effect once the ingest endpoint and token above are saved.', 'globetrotters-ai-presence' ); ?>
+									<?php esc_html_e( 'Takes effect once the ingest token above is saved.', 'globetrotters-ai-presence' ); ?>
 								</p>
 							<?php elseif ( $this->options->counts_page_views() ) : ?>
 								<p class="description" style="max-width:640px">
@@ -958,7 +958,7 @@ final class SettingsPage {
 			return array(
 				'label'  => __( 'Not reporting', 'globetrotters-ai-presence' ),
 				'colour' => '#646970',
-				'detail' => __( 'Add an ingest endpoint and token below to start reporting AI-agent requests to Globetrotters.', 'globetrotters-ai-presence' ),
+				'detail' => __( 'Add an ingest token below to start reporting AI-agent requests to Globetrotters.', 'globetrotters-ai-presence' ),
 			);
 		}
 

@@ -71,8 +71,8 @@ answers with something that is not your content).
 
 **Agent traffic reporting (optional).** Because the discovery files are served
 from your own site, requests for them never reach Globetrotters and would
-otherwise be invisible. Paste the ingest token and endpoint URL from Studio and
-the plugin records each request locally and sends batches every 15 minutes. No
+otherwise be invisible. Paste the ingest token from Studio and the plugin
+records each request locally and sends batches every 15 minutes. No
 cookies, no visitor identifiers — just which AI agent fetched which file, when.
 
 **Page-view counts (optional, off by default).** With reporting set up, you can
@@ -160,15 +160,15 @@ plugin never guesses a hostname.
 
 In Studio, open **AI Presence → Content**, then the **Apex install** panel, and
 use **Issue ingest token** on the "Report agent traffic from your server" step.
-The endpoint URL is shown next to the token, and the token itself is shown
-exactly once — copy both before closing the dialog. The **Open Studio** button on
+The token is shown exactly once: copy it before closing the dialog. Leave the
+endpoint URL empty unless Globetrotters gave you another one. The **Open Studio** button on
 the settings screen links straight to that step. Your domain has to be verified
 first; if it isn't, the step offers a verification link instead.
 
 = Why don't I see any AI-agent traffic in Studio? =
 
-Agent traffic reporting is off until you paste an ingest token and endpoint URL
-under **Settings → AI Presence**. After that, expect a delay of roughly 30 to 45
+Agent traffic reporting is off until you paste an ingest token under
+**Settings → AI Presence**. After that, expect a delay of roughly 30 to 45
 minutes before requests appear: the plugin batches them every 15 minutes, and
 Globetrotters waits for each time bucket to settle before writing it. Note that
 the status block on the settings screen can only tell you that batches are being

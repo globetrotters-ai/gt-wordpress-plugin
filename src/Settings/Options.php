@@ -41,6 +41,15 @@ final class Options {
 	public const PROFILE_FULL_APEX            = 'full_apex';
 	public const PROFILE_SUBDOMAIN_BREADCRUMB = 'subdomain_breadcrumb';
 
+	/**
+	 * The production server-log ingest endpoint, read whenever none is saved.
+	 *
+	 * Studio issues the token with this URL beside it, but site owners pass on
+	 * the token alone: with an empty endpoint the install never reported, and
+	 * nothing said why. The token still gates reporting.
+	 */
+	public const DEFAULT_INGEST_ENDPOINT = 'https://api.globetrotters.ai/presence/analytics/server-log';
+
 	private const SETTINGS_DEFAULTS = array(
 		'website_url'                => '',
 		'refresh_interval'           => 'daily',
@@ -49,8 +58,9 @@ final class Options {
 		// customer, not a side effect of a plugin update.
 		'profile'                    => self::PROFILE_FULL_APEX,
 		// Agent-traffic reporting. Studio issues the endpoint and the token
-		// together on the apex install screen, so both are paste targets rather
-		// than a hardcoded host.
+		// together on the apex install screen. An empty endpoint reads as
+		// DEFAULT_INGEST_ENDPOINT (see ingest_endpoint()), so a token alone is
+		// enough; a saved endpoint (staging) wins.
 		'ingest_endpoint'            => '',
 		'ingest_token'               => '',
 		// Proxies whose forwarding headers may be believed, one IP or CIDR range
@@ -369,8 +379,9 @@ final class Options {
 	}
 
 	/**
-	 * The configured server-log ingest endpoint (no trailing slash), or '' when
-	 * it is not an https URL.
+	 * The configured server-log ingest endpoint (no trailing slash),
+	 * DEFAULT_INGEST_ENDPOINT when none is saved, or '' when the saved one is
+	 * not an https URL.
 	 *
 	 * The endpoint receives the bearer token and every captured client IP, so a
 	 * cleartext one reads as unconfigured and reporting stays off. Checked on
@@ -383,6 +394,9 @@ final class Options {
 			return '';
 		}
 		$endpoint = self::normalize_url( $endpoint );
+		if ( '' === $endpoint ) {
+			return self::DEFAULT_INGEST_ENDPOINT;
+		}
 		return self::is_https_url( $endpoint ) ? $endpoint : '';
 	}
 

@@ -86,6 +86,51 @@ final class OptionsTest extends TestCase {
 		$this->assertSame( 99, (int) $flush['last_flush_ok'] );
 	}
 
+	/**
+	 * A site owner pastes only the token: the endpoint is the production one
+	 * unless another was saved, so reporting turns on with the token alone.
+	 *
+	 * @dataProvider unset_endpoint_provider
+	 * @param array<string, mixed> $settings Stored settings.
+	 */
+	public function test_an_unset_ingest_endpoint_reads_as_the_default( array $settings ): void {
+		$this->store[ Options::SETTINGS ] = $settings + array( 'ingest_token' => 'tok' );
+
+		$this->assertSame( Options::DEFAULT_INGEST_ENDPOINT, ( new Options() )->ingest_endpoint() );
+		$this->assertTrue( ( new Options() )->is_reporting_configured() );
+	}
+
+	/**
+	 * @return array<string, array{0:array<string, mixed>}>
+	 */
+	public static function unset_endpoint_provider(): array {
+		return array(
+			'never saved'  => array( array() ),
+			'saved empty'  => array( array( 'ingest_endpoint' => '' ) ),
+			'whitespace'   => array( array( 'ingest_endpoint' => '  ' ) ),
+		);
+	}
+
+	public function test_the_default_endpoint_is_production_over_https(): void {
+		$this->assertSame( 'https://api.globetrotters.ai/presence/analytics/server-log', Options::DEFAULT_INGEST_ENDPOINT );
+		$this->assertTrue( Options::is_https_url( Options::DEFAULT_INGEST_ENDPOINT ) );
+	}
+
+	public function test_reporting_stays_off_without_a_token_whatever_the_endpoint(): void {
+		$this->store[ Options::SETTINGS ] = array( 'ingest_endpoint' => '' );
+
+		$this->assertFalse( ( new Options() )->is_reporting_configured() );
+	}
+
+	public function test_a_saved_endpoint_wins_over_the_default(): void {
+		$this->store[ Options::SETTINGS ] = array(
+			'ingest_endpoint' => 'https://api.staging.globetrotters.ai/presence/analytics/server-log',
+			'ingest_token'    => 'tok',
+		);
+
+		$this->assertSame( 'https://api.staging.globetrotters.ai/presence/analytics/server-log', ( new Options() )->ingest_endpoint() );
+	}
+
 	public function test_an_https_ingest_endpoint_is_read_back(): void {
 		$this->store[ Options::SETTINGS ] = array(
 			'ingest_endpoint' => 'https://api.globetrotters.ai/presence/analytics/server-log/',
